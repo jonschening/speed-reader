@@ -42,3 +42,23 @@ header div{display:flex;gap:6px}
  #readerView>p.muted.center:last-of-type{display:none}
  #chapterList{overflow-y:auto}
 }
+
+/* v5 landscape cutoff fix: guarantee stage height, compact chrome */
+@media (orientation:landscape) and (max-height:600px){
+ html,body{height:100%}
+ body.reader-mode{overflow:hidden}
+ #readerView{height:100vh;height:100dvh;min-height:0;overflow:hidden;gap:2px;padding-top:calc(4px + env(safe-area-inset-top))}
+ #readerView>*{flex:0 0 auto}
+ #readerView .row button{padding:6px 10px}
+ #bookTitle{font-size:15px;line-height:1.1}
+ #chapterTitle{display:none}
+ #stage{flex:1 1 auto;min-height:118px;height:auto;overflow:hidden}
+ .guide:first-child{top:calc(50% - var(--guideOff,58px))}
+ .guide:last-child{top:calc(50% + var(--guideOff,58px) - 18px)}
+ #meta{font-size:12px;line-height:1.15}
+ #readerView input[type=range]{height:18px}
+ #playBtn{padding:6px 30px;font-size:16px}
+ #clipStatus{display:none}
+ .clipRow{gap:8px}
+ .clipRow button{padding:12px 6px}
+}

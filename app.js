@@ -175,17 +175,19 @@ function layoutWord(){
  const stage=$('stage'),word=$('word');if(!stage||!word)return;
  const W=stage.clientWidth,H=stage.clientHeight;if(!W)return;
  const focal=W*0.38;
- let fs=Math.max(34,Math.min(120,H*0.44,W*0.15));
+ let fs=Math.max(28,Math.min(110,H*0.52,W*0.15,H/1.28));
  word.style.fontSize=fs+'px';word.style.transform='translateY(-50%)';
  const pre=$('wPre').offsetWidth,orp=$('wOrp').offsetWidth,post=$('wPost').offsetWidth;
  const needL=pre+orp/2,needR=post+orp/2;
  const scale=Math.min(1,(focal-8)/Math.max(1,needL),(W-focal-8)/Math.max(1,needR));
- if(scale<1){fs=Math.max(22,Math.floor(fs*scale));word.style.fontSize=fs+'px'}
+ if(scale<1){fs=Math.max(14,Math.floor(fs*scale));word.style.fontSize=fs+'px'}
+ stage.style.setProperty('--guideOff',Math.round(fs*0.72+10)+'px');
  const pre2=$('wPre').offsetWidth,orp2=$('wOrp').offsetWidth;
  word.style.transform=`translate(${Math.round(focal-(pre2+orp2/2))}px,-50%)`;
 }
 window.addEventListener('resize',()=>{if(!$('readerView').hidden)layoutWord()});
-window.addEventListener('orientationchange',()=>setTimeout(layoutWord,150));
+window.addEventListener('orientationchange',()=>{[50,150,350,700].forEach(ms=>setTimeout(layoutWord,ms))});
+if(window.visualViewport)visualViewport.addEventListener('resize',()=>{if(!$('readerView').hidden)layoutWord()});
 function schedule(){
  if(!playing)return;const now=performance.now();if(!nextAt)nextAt=now;
  const d=dwellMs(tokens[idx],wpm,resumeBeat);resumeBeat=false;nextAt+=d;
