@@ -62,3 +62,13 @@ header div{display:flex;gap:6px}
  .clipRow{gap:8px}
  .clipRow button{padding:12px 6px}
 }
+
+/* v6: hidden must win over landscape flex; fixed reader avoids iOS dvh/body-scroll collapse */
+[hidden]{display:none!important}
+#appVersion{font-size:12px;margin:18px 0 4px}
+@media (orientation:landscape) and (max-height:600px){
+ body.reader-mode #appVersion{display:none}
+ body.reader-mode #readerView{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;background:var(--bg);z-index:20}
+ #stage{flex:1 1 118px;min-height:118px;overflow:visible}
+ #word{z-index:2}
+}

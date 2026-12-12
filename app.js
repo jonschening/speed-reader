@@ -1,6 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
+const APP_VERSION='v6 (2026-12-12 landscape/cache fix)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -173,7 +174,7 @@ function renderWord(){
 
 function layoutWord(){
  const stage=$('stage'),word=$('word');if(!stage||!word)return;
- const W=stage.clientWidth,H=stage.clientHeight;if(!W)return;
+ const W=stage.clientWidth,H=stage.clientHeight;if(!W||H<40){requestAnimationFrame(()=>layoutWord());return}
  const focal=W*0.38;
  let fs=Math.max(28,Math.min(110,H*0.52,W*0.15,H/1.28));
  word.style.fontSize=fs+'px';word.style.transform='translateY(-50%)';
@@ -266,6 +267,17 @@ $('fileInput').onchange=async e=>{const f=e.target.files[0];if(f)addLocal(f.name
 $('saveToken').onclick=async()=>{store.set('token',$('tokenInput').value.trim());show('libraryView');await syncLibrary()};
 $('clearToken').onclick=()=>{store.set('token','');$('tokenInput').value='';remoteBooks=[];queued=[];storedTexts=[];remotePositions={};renderLibrary()};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();savePos()}else syncLibrary()});
-(async()=>{localBooks=await dbAll();renderLibrary();syncLibrary();
- if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+(async()=>{for(const id of['appVersion','versionLine']){const e=$(id);if(e)e.textContent='Speed Reader '+APP_VERSION}localBooks=await dbAll();renderLibrary();syncLibrary();
+ if('serviceWorker'in navigator){
+  let refreshing=false;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    if(refreshing||sessionStorage.getItem('sr.swReloaded')==='6')return;
+    refreshing=true;sessionStorage.setItem('sr.swReloaded','6');location.reload();
+  });
+  navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(reg=>{
+    reg.update().catch(()=>{});
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)reg.update().catch(()=>{})});
+    setInterval(()=>reg.update().catch(()=>{}),60000);
+  }).catch(()=>{});
+ }
 })();
