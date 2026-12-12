@@ -66,7 +66,7 @@ let wpm=store.get('wpm',350),readTimes=[],readStart=null,readAccum=0;
 function authorOf(b){if(b.author)return b.author;const m=(b.title||'').match(/^(.+?)\s+-\s+(.+)$/);return m?m[1]:'Unknown'}
 function applyTheme(){document.body.classList.toggle('dark',store.get('theme','auto')==='dark'||(store.get('theme','auto')==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches))}
 $('themeBtn').onclick=()=>{const t=store.get('theme','auto');store.set('theme',t==='dark'?'light':'dark');applyTheme()};applyTheme();
-function show(v){for(const id of['libraryView','readerView','settingsView','quotesView'])$(id).hidden=id!==v}
+function show(v){for(const id of['libraryView','readerView','settingsView','quotesView'])$(id).hidden=id!==v;document.body.classList.toggle('reader-mode',v==='readerView')}
 $('settingsBtn').onclick=()=>show('settingsView');$('settingsBack').onclick=()=>show('libraryView');
 $('quotesBtn').onclick=()=>{renderQuotes();show('quotesView')};
 $('readerQuotesBtn').onclick=()=>{pause();renderQuotes();show('quotesView')};
@@ -163,14 +163,29 @@ function measured(){const now=readAccum+(playing&&readStart?performance.now()-re
 function renderWord(){
  const t=tokens[idx];if(!t){$('wPre').textContent='';$('wOrp').textContent='THE END';$('wPost').textContent='';return}
  const oi=orpIndex(t.w);$('wPre').textContent=t.w.slice(0,oi);$('wOrp').textContent=t.w[oi]||'';$('wPost').textContent=t.w.slice(oi+1);
- // shrink long words
- const fs=Math.min(76,Math.max(30,Math.floor(560/Math.max(8,t.w.length))));$('word').style.fontSize=`clamp(30px,${Math.min(11,fs/7)}vw,${fs}px)`;
+ layoutWord();
  const pct=tokens.length?Math.round(100*idx/tokens.length):0;$('bar').style.width=pct+'%';
  const left=tokens.length-idx,m=measured();
  $('meta').textContent=`${pct}% · ${left.toLocaleString()} words left · ~${Math.ceil(left/(m||wpm))} min · ${wpm} set${m?' · '+m+' actual':''}`;
  $('chapterTitle').textContent=t.chapter>=0&&chapters[t.chapter]?chapters[t.chapter].title:'';
  $('wpmLabel').textContent=wpm+' wpm';$('wpm').value=wpm;
 }
+
+function layoutWord(){
+ const stage=$('stage'),word=$('word');if(!stage||!word)return;
+ const W=stage.clientWidth,H=stage.clientHeight;if(!W)return;
+ const focal=W*0.38;
+ let fs=Math.max(34,Math.min(120,H*0.44,W*0.15));
+ word.style.fontSize=fs+'px';word.style.transform='translateY(-50%)';
+ const pre=$('wPre').offsetWidth,orp=$('wOrp').offsetWidth,post=$('wPost').offsetWidth;
+ const needL=pre+orp/2,needR=post+orp/2;
+ const scale=Math.min(1,(focal-8)/Math.max(1,needL),(W-focal-8)/Math.max(1,needR));
+ if(scale<1){fs=Math.max(22,Math.floor(fs*scale));word.style.fontSize=fs+'px'}
+ const pre2=$('wPre').offsetWidth,orp2=$('wOrp').offsetWidth;
+ word.style.transform=`translate(${Math.round(focal-(pre2+orp2/2))}px,-50%)`;
+}
+window.addEventListener('resize',()=>{if(!$('readerView').hidden)layoutWord()});
+window.addEventListener('orientationchange',()=>setTimeout(layoutWord,150));
 function schedule(){
  if(!playing)return;const now=performance.now();if(!nextAt)nextAt=now;
  const d=dwellMs(tokens[idx],wpm,resumeBeat);resumeBeat=false;nextAt+=d;
@@ -230,7 +245,14 @@ $('stage').addEventListener('touchend',e=>{const dx=e.changedTouches[0].clientX-
  if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)){if(dx>0){const now=Date.now();backSeq=(now-lastBack<2000)?backSeq+1:0;lastBack=now;seekSeconds(backSeq===0?-10:-30)}else{backSeq=0;seekSeconds(60)}}
  else if(Date.now()-tt<400){playing?pause():play()}},{passive:true});
 $('stage').addEventListener('click',e=>{if(!('ontouchstart'in window))playing?pause():play()});
-function renderChapters(){$('chapterList').innerHTML='';chapters.forEach((c,i)=>{const b=document.createElement('button');b.className='chap';b.textContent=(i+1)+'. '+c.title;b.onclick=()=>{idx=c.index;renderWord();savePos()};$('chapterList').appendChild(b)})}
+let armedChapter=-1,armedTimer=null,undoIdx=null;
+function renderChapters(){$('chapterList').innerHTML='';armedChapter=-1;chapters.forEach((c,i)=>{const b=document.createElement('button');b.className='chap';b.textContent=(i+1)+'. '+c.title;b.onclick=()=>{
+ if(armedChapter!==i){armedChapter=i;renderChapterArm();clearTimeout(armedTimer);armedTimer=setTimeout(()=>{armedChapter=-1;renderChapterArm()},3000);return}
+ clearTimeout(armedTimer);armedChapter=-1;undoIdx=idx;pause();idx=c.index;renderWord();savePos();renderChapterArm();
+ $('clipStatus').innerHTML='Chapter opened. <button id="undoChapter">Undo — back to previous place</button>';
+ $('undoChapter').onclick=()=>{if(undoIdx!=null){idx=undoIdx;undoIdx=null;renderWord();savePos();$('clipStatus').textContent=''}};
+};$('chapterList').appendChild(b)})}
+function renderChapterArm(){[...$('chapterList').children].forEach((b,i)=>{const c=chapters[i];if(!c)return;b.textContent=(armedChapter===i?'Tap again to open: ':'')+(i+1)+'. '+c.title;b.classList.toggle('armed',armedChapter===i)})}
 $('chaptersBtn').onclick=()=>$('chapterList').scrollIntoView({behavior:'smooth'});
 async function addLocal(title,text){const book={id:'local:'+Date.now(),title:title||'Untitled',text,tags:['Local'],added:new Date().toISOString()};await dbPut(book);localBooks=await dbAll();
  // Push to the relay so the text is downloadable elsewhere and matches

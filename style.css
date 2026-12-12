@@ -16,3 +16,29 @@ input,textarea{width:100%;font:inherit;padding:12px;border:1px solid var(--borde
 .chap{display:block;width:100%;text-align:left;margin:6px 0}
 .quote blockquote{margin:0 0 8px;font-size:17px;line-height:1.45;white-space:pre-wrap}
 header div{display:flex;gap:6px}
+
+/* v4 reader layout: measured ORP, full-space landscape */
+#stage{position:relative;height:46vh;min-height:260px;overflow:hidden}
+.guide{position:absolute;left:38%;width:0;height:18px;margin:0;border-left:2px solid var(--muted);transform:translateX(-1px)}
+.guide:first-child{top:calc(50% - 64px)}.guide:last-child{top:calc(50% + 46px)}
+#word{position:absolute;left:0;top:50%;height:auto;line-height:1.15;white-space:nowrap}
+#wPre,#wOrp,#wPost{position:static}
+#wOrp{color:var(--orp);font-weight:700}
+.chap.armed{outline:2px solid var(--orp);font-weight:700}
+@media (orientation:landscape) and (max-height:600px){
+ body.reader-mode{padding:0}
+ body.reader-mode header{display:none}
+ body.reader-mode main{max-width:none;margin:0}
+ #readerView{height:100dvh;display:flex;flex-direction:column;padding:6px calc(118px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));position:relative}
+ #readerView .row{margin:2px 0}
+ #bookTitle{font-size:17px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ #chapterTitle{margin:0;font-size:14px}
+ #stage{flex:1;height:auto;min-height:0}
+ #readerView input[type=range]{margin:0;height:24px}
+ #playBtn{padding:8px 34px;font-size:17px}
+ .clipRow{position:absolute;right:calc(8px + env(safe-area-inset-right));top:50%;transform:translateY(-50%);flex-direction:column;margin:0;width:104px;z-index:5}
+ .clipRow button{width:104px;padding:14px 6px}
+ #meta{margin:2px 0;font-size:14px}
+ #readerView>p.muted.center:last-of-type{display:none}
+ #chapterList{overflow-y:auto}
+}
