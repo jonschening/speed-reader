@@ -1,0 +1,16 @@
+:root{--bg:#fff;--fg:#17242b;--muted:#667;--card:#f2f6f7;--accent:#143644;--orp:#d92323;--border:#ccd6db}
+body.dark{--bg:#0d151a;--fg:#eef4f6;--muted:#9fb0b8;--card:#16242c;--accent:#2b958c;--border:#2b3d46}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);padding:env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom))}
+header{display:flex;justify-content:space-between;align-items:center;max-width:760px;margin:auto}main{max-width:760px;margin:auto}
+button,.filebtn{font:inherit;padding:10px 14px;border:1px solid var(--border);border-radius:10px;background:var(--card);color:var(--fg);cursor:pointer}
+.primary{background:var(--accent);color:#fff;border-color:var(--accent)}.big{font-size:20px;padding:14px 42px}
+input,textarea{width:100%;font:inherit;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--fg);margin:6px 0}
+.row{display:flex;gap:10px;align-items:center;margin:10px 0}.spread{justify-content:space-between}.center{justify-content:center;text-align:center}
+.seg button{flex:1}.seg button.on{background:var(--accent);color:#fff}.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border-radius:999px;padding:6px 12px}.chip.on{background:var(--accent);color:#fff}
+.book{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px;margin:10px 0;cursor:pointer}.book h3{margin:0 0 4px}.muted{color:var(--muted)}
+#stage{height:38vh;min-height:230px;display:flex;flex-direction:column;justify-content:center;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.guide{height:14px;border-left:2px solid var(--muted);width:2px;margin-left:38%}
+#word{font-family:'Atkinson Hyperlegible',system-ui,sans-serif;font-size:clamp(38px,11vw,76px);white-space:nowrap;position:relative;height:1.3em}
+#wPre{position:absolute;right:62%;text-align:right}#wOrp{position:absolute;left:38%;transform:translateX(-50%);color:var(--orp);font-weight:700}#wPost{position:absolute;left:calc(38% + .32em)}
+.progress{height:8px;background:var(--card);border-radius:99px;overflow:hidden}#bar{height:100%;width:0;background:var(--accent)}
+.chap{display:block;width:100%;text-align:left;margin:6px 0}

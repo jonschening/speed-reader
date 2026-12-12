@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Speed Reader</title><meta name="theme-color" content="#143644">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Speed Reader">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><link rel="icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css"></head><body>
+<header><h1>Speed Reader</h1><div><button id="themeBtn" aria-label="Theme">◐</button><button id="settingsBtn">Settings</button></div></header>
+<main>
+<section id="libraryView">
+ <div class="row"><input id="search" type="search" placeholder="Search title, author, tag"></div>
+ <div class="row seg" id="sortSeg"><button data-sort="newest">Newest</button><button data-sort="author">Author A–Z</button><button data-sort="title">Title A–Z</button></div>
+ <div id="chips" class="chips"></div><p id="status" class="muted"></p><div id="books"></div>
+ <h2>Add text</h2><input id="pasteTitle" placeholder="Title"><textarea id="pasteText" rows="5" placeholder="Paste text… [[CHAPTER: Title]] markers supported"></textarea>
+ <div class="row"><button id="addPaste" class="primary">Add &amp; read</button><label class="filebtn">Upload .txt<input id="fileInput" type="file" accept=".txt,text/plain" hidden></label></div>
+</section>
+<section id="readerView" hidden>
+ <div class="row spread"><button id="backBtn">‹ Library</button><button id="chaptersBtn">Chapters</button></div>
+ <h2 id="bookTitle"></h2><p id="chapterTitle" class="muted"></p>
+ <div id="stage" aria-label="Reader. Tap to pause or resume. Swipe right to go back, left to go forward.">
+   <div class="guide"></div><div id="word"><span id="wPre"></span><span id="wOrp"></span><span id="wPost"></span></div><div class="guide"></div>
+ </div>
+ <div class="progress"><div id="bar"></div></div><p id="meta" class="muted center"></p>
+ <div class="row center"><button id="slower">−25</button><strong id="wpmLabel"></strong><button id="faster">+25</button></div>
+ <input id="wpm" type="range" min="100" max="1000" step="25" value="350">
+ <div class="row center"><button id="playBtn" class="primary big">Play</button></div>
+ <p class="muted center">Tap word: pause/resume · Swipe → back 10s, again 30s · Swipe ← forward 60s</p>
+ <div id="chapterList"></div>
+</section>
+<section id="settingsView" hidden><h2>Settings</h2>
+ <p>Relay token (stored only in this browser's localStorage; never in the public code):</p>
+ <input id="tokenInput" type="password" autocomplete="off" placeholder="Paste relay token">
+ <div class="row"><button id="saveToken" class="primary">Save &amp; sync library</button><button id="clearToken">Clear</button></div>
+ <p class="muted">Get it from the Chrome extension's “Copy phone search link” / token copy button. Library sync lists hardware-reader books; queued texts can be downloaded here. Existing on-device book text is not exposed by the relay yet — paste/upload or re-queue a text to read it on phone.</p>
+ <button id="settingsBack">‹ Back</button></section>
+</main><script src="app.js"></script></body></html>
