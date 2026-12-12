@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v6 (2026-12-12 landscape/cache fix)';
+const APP_VERSION='v7 (2026-12-12 minimal reader)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -67,7 +67,7 @@ let wpm=store.get('wpm',350),readTimes=[],readStart=null,readAccum=0;
 function authorOf(b){if(b.author)return b.author;const m=(b.title||'').match(/^(.+?)\s+-\s+(.+)$/);return m?m[1]:'Unknown'}
 function applyTheme(){document.body.classList.toggle('dark',store.get('theme','auto')==='dark'||(store.get('theme','auto')==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches))}
 $('themeBtn').onclick=()=>{const t=store.get('theme','auto');store.set('theme',t==='dark'?'light':'dark');applyTheme()};applyTheme();
-function show(v){for(const id of['libraryView','readerView','settingsView','quotesView'])$(id).hidden=id!==v;document.body.classList.toggle('reader-mode',v==='readerView')}
+function show(v){for(const id of['libraryView','readerView','settingsView','quotesView'])$(id).hidden=id!==v;document.body.classList.toggle('reader-mode',v==='readerView');if(v!=='readerView')document.body.classList.remove('playing')}
 $('settingsBtn').onclick=()=>show('settingsView');$('settingsBack').onclick=()=>show('libraryView');
 $('quotesBtn').onclick=()=>{renderQuotes();show('quotesView')};
 $('readerQuotesBtn').onclick=()=>{pause();renderQuotes();show('quotesView')};
@@ -136,7 +136,7 @@ async function openBook(b){
   relayPost({action:'storeText',bookId:book.id,title:book.title,text:book.text,tags:book.tags,source:'pwa'}).catch(()=>{})}
  cur=book;const parsed=tokenize(book.text||'');tokens=parsed.tokens;chapters=parsed.chapters;
  idx=resolvePos(book);
- readTimes=[];readAccum=0;$('bookTitle').textContent=book.title;show('readerView');renderWord();renderChapters();
+ readTimes=[];readAccum=0;$('bookTitle').textContent=book.title;$('chapterList').hidden=true;show('readerView');syncPlayUI();renderWord();renderChapters();
 }
 // Last-writer-wins across: this device, relay position record, and the
 // hardware index percent (timestamped by the last index sync).
@@ -176,7 +176,7 @@ function layoutWord(){
  const stage=$('stage'),word=$('word');if(!stage||!word)return;
  const W=stage.clientWidth,H=stage.clientHeight;if(!W||H<40){requestAnimationFrame(()=>layoutWord());return}
  const focal=W*0.38;
- let fs=Math.max(28,Math.min(110,H*0.52,W*0.15,H/1.28));
+ let fs=Math.max(28,Math.min(120,H*0.52,W*0.22,H/1.28)); // v7: bigger base, long words shrink below
  word.style.fontSize=fs+'px';word.style.transform='translateY(-50%)';
  const pre=$('wPre').offsetWidth,orp=$('wOrp').offsetWidth,post=$('wPost').offsetWidth;
  const needL=pre+orp/2,needR=post+orp/2;
@@ -195,8 +195,11 @@ function schedule(){
  let delay=nextAt-now;if(delay<d*.6){nextAt=now+Math.max(delay,d*.6);delay=nextAt-now} // catch-up floor
  timer=setTimeout(()=>{readTimes.push(readAccum+(performance.now()-readStart));idx++;if(idx>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();return}renderWord();if(idx%20===0)savePos();schedule()},Math.max(0,delay));
 }
-function play(){if(playing||!tokens.length)return;playing=true;resumeBeat=true;readStart=performance.now();nextAt=0;$('playBtn').textContent='Pause';schedule()}
-function pause(){if(!playing)return;playing=false;clearTimeout(timer);if(readStart)readAccum+=performance.now()-readStart;readStart=null;$('playBtn').textContent='Play';savePos();renderWord()}
+// Minimal reader: while playing only word+focal ticks, clip rail and
+// the play/pause icon show; pausing reveals all chrome/controls.
+function syncPlayUI(){document.body.classList.toggle('playing',playing);const b=$('playBtn');b.textContent=playing?'⏸':'▶';b.setAttribute('aria-label',playing?'Pause':'Play');requestAnimationFrame(()=>layoutWord())}
+function play(){if(playing||!tokens.length)return;playing=true;resumeBeat=true;readStart=performance.now();nextAt=0;$('chapterList').hidden=true;syncPlayUI();schedule()}
+function pause(){if(!playing){syncPlayUI();return}playing=false;clearTimeout(timer);if(readStart)readAccum+=performance.now()-readStart;readStart=null;syncPlayUI();savePos();renderWord()}
 $('playBtn').onclick=()=>playing?pause():play();
 // Quotes journal (localStorage; export/share for safekeeping)
 const getQuotes=()=>store.get('quotes',[]);
@@ -210,7 +213,8 @@ function clipQuote(seconds){
   wpm,seconds,bookId:cur.id,idx};
  const list=getQuotes();list.unshift(q);store.set('quotes',list);
  $('clipStatus').textContent=`Saved ${seconds}s clip (${c.end-c.start+1} words) to Quotes ✓`;
- setTimeout(()=>$('clipStatus').textContent='',3000);
+ const btn=$(seconds===10?'clip10':'clip30'),label=btn.innerHTML;btn.innerHTML='✓ Saved';
+ setTimeout(()=>{$('clipStatus').textContent='';btn.innerHTML=label},1600);
 }
 $('clip10').onclick=()=>clipQuote(10);
 $('clip30').onclick=()=>clipQuote(30);
@@ -251,12 +255,12 @@ $('stage').addEventListener('click',e=>{if(!('ontouchstart'in window))playing?pa
 let armedChapter=-1,armedTimer=null,undoIdx=null;
 function renderChapters(){$('chapterList').innerHTML='';armedChapter=-1;chapters.forEach((c,i)=>{const b=document.createElement('button');b.className='chap';b.textContent=(i+1)+'. '+c.title;b.onclick=()=>{
  if(armedChapter!==i){armedChapter=i;renderChapterArm();clearTimeout(armedTimer);armedTimer=setTimeout(()=>{armedChapter=-1;renderChapterArm()},3000);return}
- clearTimeout(armedTimer);armedChapter=-1;undoIdx=idx;pause();idx=c.index;renderWord();savePos();renderChapterArm();
+ clearTimeout(armedTimer);armedChapter=-1;undoIdx=idx;pause();$('chapterList').hidden=true;idx=c.index;renderWord();savePos();renderChapterArm();
  $('clipStatus').innerHTML='Chapter opened. <button id="undoChapter">Undo — back to previous place</button>';
  $('undoChapter').onclick=()=>{if(undoIdx!=null){idx=undoIdx;undoIdx=null;renderWord();savePos();$('clipStatus').textContent=''}};
 };$('chapterList').appendChild(b)})}
 function renderChapterArm(){[...$('chapterList').children].forEach((b,i)=>{const c=chapters[i];if(!c)return;b.textContent=(armedChapter===i?'Tap again to open: ':'')+(i+1)+'. '+c.title;b.classList.toggle('armed',armedChapter===i)})}
-$('chaptersBtn').onclick=()=>$('chapterList').scrollIntoView({behavior:'smooth'});
+$('chaptersBtn').onclick=()=>{const l=$('chapterList');l.hidden=!l.hidden;if(!l.hidden)l.scrollIntoView({behavior:'smooth'})};
 async function addLocal(title,text){const book={id:'local:'+Date.now(),title:title||'Untitled',text,tags:['Local'],added:new Date().toISOString()};await dbPut(book);localBooks=await dbAll();
  // Push to the relay so the text is downloadable elsewhere and matches
  // the hardware book by title; best-effort, only with a token set.
@@ -271,8 +275,8 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();sa
  if('serviceWorker'in navigator){
   let refreshing=false;
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
-    if(refreshing||sessionStorage.getItem('sr.swReloaded')==='6')return;
-    refreshing=true;sessionStorage.setItem('sr.swReloaded','6');location.reload();
+    if(refreshing||sessionStorage.getItem('sr.swReloaded')==='7')return;
+    refreshing=true;sessionStorage.setItem('sr.swReloaded','7');location.reload();
   });
   navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(reg=>{
     reg.update().catch(()=>{});

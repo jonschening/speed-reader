@@ -72,3 +72,24 @@ header div{display:flex;gap:6px}
  #stage{flex:1 1 118px;min-height:118px;overflow:visible}
  #word{z-index:2}
 }
+
+/* v7 minimal reader: playing = word + ticks + right clip/play rail only.
+   Pausing reveals chrome (title, library/quotes/chapters, progress,
+   speed controls). Chapter list only via Chapters button while paused. */
+.clipRow{position:fixed;right:calc(8px + env(safe-area-inset-right));top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px;width:104px;z-index:30;margin:0}
+.clipRow button{width:104px;padding:12px 6px;line-height:1.25}
+#playBtn{font-size:26px;padding:10px 6px;line-height:1}
+body.reader-mode #readerView{padding-right:calc(118px + env(safe-area-inset-right))}
+body.playing.reader-mode header,body.playing.reader-mode #appVersion,
+body.playing #readerView .chrome,body.playing #chapterList,
+body.playing #clipStatus{display:none!important}
+body.playing.reader-mode{overflow:hidden;padding:0}
+body.playing.reader-mode main{max-width:none;margin:0}
+body.playing #readerView{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;background:var(--bg);z-index:20;display:flex;flex-direction:column;padding:calc(6px + env(safe-area-inset-top)) calc(118px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left))}
+body.playing #stage{flex:1 1 auto;height:auto;min-height:118px}
+@media (orientation:landscape) and (max-height:600px){
+ /* paused landscape: clip status (undo) back, chapter list scrolls in remaining space */
+ body:not(.playing) #clipStatus{display:block;margin:2px 0;font-size:13px}
+ #chapterList{overflow-y:auto;min-height:0;flex:0 1 auto}
+ .clipRow{width:104px}
+}

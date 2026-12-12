@@ -15,3 +15,9 @@ Quotes journal (2026-12-12): Clip last 10s / 30s in the reader captures the
 tokens shown in that dwell window at current WPM (playing or paused), saved
 to localStorage with title/author/chapter/date/position/WPM. Quotes view:
 search, copy/share/delete per quote, export .md/.txt, share/copy all.
+
+Minimal reader (v7, 2026-12-12): while playing, only the word + focal
+ticks, right-side Clip 10s/30s buttons, and a ▶/⏸ icon button below
+them show. Tap word (or ⏸) to pause and reveal title, Library/Quotes/
+Chapters, progress/meta, and speed controls. Chapter list opens only
+via Chapters while paused (tap-to-arm, second tap opens, Undo after).

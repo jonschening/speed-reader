@@ -5,7 +5,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Speed Reader">
 <link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><link rel="icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=6"></head><body>
+<link rel="stylesheet" href="style.css?v=7"></head><body>
 <header><h1>Speed Reader</h1><div><button id="themeBtn" aria-label="Theme">◐</button><button id="quotesBtn">Quotes</button><button id="settingsBtn">Settings</button></div></header>
 <main>
 <section id="libraryView">
@@ -16,19 +16,18 @@
  <div class="row"><button id="addPaste" class="primary">Add &amp; read</button><label class="filebtn">Upload .txt<input id="fileInput" type="file" accept=".txt,text/plain" hidden></label></div>
 </section>
 <section id="readerView" hidden>
- <div class="row spread"><button id="backBtn">‹ Library</button><span><button id="readerQuotesBtn">Quotes</button> <button id="chaptersBtn">Chapters</button></span></div>
- <h2 id="bookTitle"></h2><p id="chapterTitle" class="muted"></p>
+ <div class="row spread chrome"><button id="backBtn">‹ Library</button><span><button id="readerQuotesBtn">Quotes</button> <button id="chaptersBtn">Chapters</button></span></div>
+ <h2 id="bookTitle" class="chrome"></h2><p id="chapterTitle" class="muted chrome"></p>
  <div id="stage" aria-label="Reader. Tap to pause or resume. Swipe right to go back, left to go forward.">
    <div class="guide"></div><div id="word"><span id="wPre"></span><span id="wOrp"></span><span id="wPost"></span></div><div class="guide"></div>
  </div>
- <div class="progress"><div id="bar"></div></div><p id="meta" class="muted center"></p>
- <div class="row center"><button id="slower">−25</button><strong id="wpmLabel"></strong><button id="faster">+25</button></div>
- <input id="wpm" type="range" min="100" max="1000" step="25" value="350">
- <div class="row center"><button id="playBtn" class="primary big">Play</button></div>
- <div class="row center clipRow"><button id="clip10">✂ Clip last 10s</button><button id="clip30">✂ Clip last 30s</button></div>
+ <div class="progress chrome"><div id="bar"></div></div><p id="meta" class="muted center chrome"></p>
+ <div class="row center chrome"><button id="slower">−25</button><strong id="wpmLabel"></strong><button id="faster">+25</button></div>
+ <input id="wpm" class="chrome" type="range" min="100" max="1000" step="25" value="350">
+ <div class="clipRow"><button id="clip10">✂ Clip<br>last 10s</button><button id="clip30">✂ Clip<br>last 30s</button><button id="playBtn" class="primary" aria-label="Play">▶</button></div>
  <p id="clipStatus" class="muted center" aria-live="polite"></p>
- <p class="muted center">Tap word: pause/resume · Swipe → back 10s, again 30s · Swipe ← forward 60s</p>
- <div id="chapterList"></div>
+ <p class="muted center chrome">Tap word: pause/resume · Swipe → back 10s, again 30s · Swipe ← forward 60s</p>
+ <div id="chapterList" hidden></div>
 </section>
 <section id="quotesView" hidden><div class="row spread"><button id="quotesBack">‹ Back</button><h2>Quotes journal</h2><span></span></div>
  <input id="quoteSearch" type="search" placeholder="Search quotes, books, chapters">
@@ -39,5 +38,5 @@
  <input id="tokenInput" type="password" autocomplete="off" placeholder="Paste relay token">
  <div class="row"><button id="saveToken" class="primary">Save &amp; sync library</button><button id="clearToken">Clear</button></div>
  <p class="muted">Get it from the Chrome extension's “Copy phone search link” / token copy button. Library sync lists hardware-reader books. Texts queued via the extension are retained in the relay and downloadable here; books already only on the reader need a one-time re-queue (or paste/upload here, which also pushes the text to the relay). Reading positions sync through the relay, last-writer-wins.</p>
- <p class="muted" id="versionLine">Speed Reader v6</p><button id="settingsBack">‹ Back</button></section>
-<footer class="muted center" id="appVersion">Speed Reader v6</footer></main><script src="app.js?v=6"></script></body></html>
+ <p class="muted" id="versionLine">Speed Reader v7</p><button id="settingsBack">‹ Back</button></section>
+<footer class="muted center" id="appVersion">Speed Reader v7</footer></main><script src="app.js?v=7"></script></body></html>
