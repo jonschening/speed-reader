@@ -19,7 +19,7 @@ function tokenize(text){
    const parts=splitLongHyphen(raw);
    parts.forEach((p,pi)=>{
     const last=pi===parts.length-1;
-    tokens.push({w:p,para:paraEndNext&&last,sentenceStart:sentenceStart&&pi===0,chapter:chapters.length-1});
+    tokens.push({w:p,para:paraEndNext&&last,paraStart:paraEndNext&&pi===0&&tokens.length>0,sentenceStart:sentenceStart&&pi===0,chapter:chapters.length-1});
     if(last){paraEndNext=false;sentenceStart=/[.!?]["'”’)]?$/.test(p)}
    });
   }
@@ -39,23 +39,56 @@ function dwellMs(tok,wpm,resume){
  if(resume)mult*=2;
  return 60000/wpm*mult;
 }
+// Quote clips: walk back from the current token, summing dwell at the
+// current WPM, until the requested window is covered. Works the same
+// playing or paused (paused: the equivalent tokens before/at position).
+function clipRange(toks,endIdx,seconds,wpm){
+ if(!toks.length)return{start:0,end:-1,text:''};
+ const end=Math.max(0,Math.min(endIdx,toks.length-1));let start=end,acc=0;
+ while(start>0&&acc<seconds*1000){acc+=dwellMs(toks[start],wpm,false);if(acc>=seconds*1000)break;start--}
+ let text='';
+ for(let i=start;i<=end;i++){
+  if(i>start)text+=toks[i].paraStart?'\n\n':(toks[i-1].w.endsWith('-')?'':' ');
+  text+=toks[i].w;
+ }
+ return{start,end,text:text.trim()};
+}
+function quoteToMarkdown(q){
+ const meta=[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',new Date(q.at).toLocaleString(),q.pct!=null?q.pct+'%':'',q.wpm?q.wpm+' wpm':'',q.seconds?'clip '+q.seconds+'s':''].filter(Boolean).join(' · ');
+ return q.text.split(/\n\n+/).map(p=>'> '+p).join('\n>\n')+'\n\n— '+meta;
+}
+function quotesToMarkdown(list){return '# Speed Reader Quotes\n\n'+list.map(quoteToMarkdown).join('\n\n---\n\n')+'\n'}
+function quotesToText(list){return list.map(q=>'"'+q.text+'"\n— '+[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',new Date(q.at).toLocaleString()].filter(Boolean).join(', ')).join('\n\n')+'\n'}
 // State
-let localBooks=[],remoteBooks=[],queued=[],sort=store.get('sort','newest'),tagFilter=null;
+let localBooks=[],remoteBooks=[],queued=[],storedTexts=[],remotePositions={},indexUpdated=null,sort=store.get('sort','newest'),tagFilter=null;
 let cur=null,tokens=[],chapters=[],idx=0,playing=false,timer=null,nextAt=0,resumeBeat=false,backSeq=0,lastBack=0;
 let wpm=store.get('wpm',350),readTimes=[],readStart=null,readAccum=0;
 function authorOf(b){if(b.author)return b.author;const m=(b.title||'').match(/^(.+?)\s+-\s+(.+)$/);return m?m[1]:'Unknown'}
 function applyTheme(){document.body.classList.toggle('dark',store.get('theme','auto')==='dark'||(store.get('theme','auto')==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches))}
 $('themeBtn').onclick=()=>{const t=store.get('theme','auto');store.set('theme',t==='dark'?'light':'dark');applyTheme()};applyTheme();
-function show(v){for(const id of['libraryView','readerView','settingsView'])$(id).hidden=id!==v}
+function show(v){for(const id of['libraryView','readerView','settingsView','quotesView'])$(id).hidden=id!==v}
 $('settingsBtn').onclick=()=>show('settingsView');$('settingsBack').onclick=()=>show('libraryView');
+$('quotesBtn').onclick=()=>{renderQuotes();show('quotesView')};
+$('readerQuotesBtn').onclick=()=>{pause();renderQuotes();show('quotesView')};
+$('quotesBack').onclick=()=>show(cur?'readerView':'libraryView');
 $('backBtn').onclick=()=>{pause();savePos();show('libraryView');renderLibrary()};
 async function relay(params){const token=store.get('token','');if(!token)throw new Error('no token');const r=await fetch(RELAY+'?'+new URLSearchParams({...params,token}));const j=await r.json();if(!j.ok)throw new Error(j.error||'relay error');return j}
+// POST as text/plain: a JSON content-type would trigger a CORS preflight
+// Apps Script can't answer; the relay parses the body as JSON regardless.
+async function relayPost(body){const token=store.get('token','');if(!token)throw new Error('no token');const r=await fetch(RELAY,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...body,token}),keepalive:true});const j=await r.json();if(!j.ok)throw new Error(j.error||'relay error');return j}
+const normTitle=t=>String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+// A hardware book's text is downloadable iff the relay retained a copy
+// (queued since 2026-12-12, acked with bookId, or pushed via storeText),
+// matched by exact bookId or normalized title.
+function hasStoredText(b){return storedTexts.some(t=>t.bookId===b.id||normTitle(t.title)===normTitle(b.title))}
 async function syncLibrary(){
  if(!store.get('token','')){$('status').textContent='Local books only. Add relay token in Settings to sync library.';return}
  $('status').textContent='Syncing…';
  try{const lib=await relay({action:'library'});remoteBooks=(lib.index&&lib.index.items)||[];
+  storedTexts=lib.texts||[];remotePositions=lib.positions||{};indexUpdated=lib.index&&lib.index.updated;
   const q=await relay({action:'list'});queued=(q.items||[]).filter(i=>i.type!=='command');
-  $('status').textContent=`Synced ${remoteBooks.length} library books · ${queued.length} queued texts downloadable.`;
+  const dl=remoteBooks.filter(hasStoredText).length;
+  $('status').textContent=`Synced ${remoteBooks.length} library books (${dl} downloadable) · ${queued.length} queued texts.`;
  }catch(e){$('status').textContent='Sync failed: '+e.message}
  renderLibrary();
 }
@@ -75,24 +108,57 @@ function renderLibrary(){
  list.sort((a,b)=>sort==='title'?a.title.localeCompare(b.title):sort==='author'?authorOf(a).localeCompare(authorOf(b))||a.title.localeCompare(b.title):String(b.added||'').localeCompare(String(a.added||'')));
  $('books').innerHTML=list.length?'':'<p class="muted">No books yet — paste or upload a text below.</p>';
  for(const b of list){const d=document.createElement('div');d.className='book';
-  const pos=store.get('pos.'+b.id,null);const pct=pos&&pos.total?Math.round(100*pos.idx/pos.total):(b.percent||0);
+  const pos=store.get('pos.'+b.id,null);const rp=remotePositions[b.id];
+  const pct=(rp&&(!pos||Date.parse(rp.updated)>(pos.at||0)))?Math.round(rp.pct):pos&&pos.total?Math.round(100*pos.idx/pos.total):(b.percent||0);
   d.innerHTML=`<h3></h3><div class="muted"></div>`;
   d.querySelector('h3').textContent=b.title;
-  d.querySelector('.muted').textContent=[authorOf(b)!=='Unknown'?authorOf(b):'',(b.tags||[]).join(', '),pct? pct+'% read':'',b.queued?'queued — tap to download':b.remote?'on hardware reader (text not in relay)':'downloaded'].filter(Boolean).join(' · ');
+  d.querySelector('.muted').textContent=[authorOf(b)!=='Unknown'?authorOf(b):'',(b.tags||[]).join(', '),pct? pct+'% read':'',b.queued?'queued — tap to download':b.remote?(hasStoredText(b)?'tap to download from relay':'on hardware reader (text not in relay yet)'):'downloaded'].filter(Boolean).join(' · ');
   d.onclick=()=>openBook(b);$('books').appendChild(d)}
 }
 document.querySelectorAll('#sortSeg button').forEach(b=>b.onclick=()=>{sort=b.dataset.sort;store.set('sort',sort);renderLibrary()});
 $('search').oninput=renderLibrary;
 async function openBook(b){
- if(b.remote){alert('This book lives on the hardware reader; the relay only syncs its metadata. Re-queue it via the extension, or paste/upload the text here, to read on phone.');return}
  let book=b;
+ if(b.remote){
+  if(!hasStoredText(b)){alert('This book lives on the hardware reader and its text is not in the relay yet. Re-queue it via the extension (queued texts are now retained in the relay), or paste/upload the text here — either way it becomes downloadable and position-synced.');return}
+  $('status').textContent='Downloading from relay…';
+  try{const j=await relay({action:'bookText',bookId:b.id,title:b.title});
+   // Store under the hardware bookId so positions key matches the reader.
+   book={id:b.id,title:j.title||b.title,text:j.text,tags:j.tags&&j.tags.length?j.tags:(b.tags||[]),added:b.added||new Date().toISOString()};
+   await dbPut(book);localBooks=await dbAll();
+  }catch(e){$('status').textContent='Download failed: '+e.message;return}
+ }
  if(b.queued){$('status').textContent='Downloading…';const j=await relay({action:'get',id:b.queueId});
-  book={id:'queue:'+b.queueId,title:j.title,text:j.text,tags:j.tags||[],added:new Date().toISOString()};await dbPut(book);localBooks=await dbAll()}
+  book={id:'queue:'+b.queueId,title:j.title,text:j.text,tags:j.tags||[],added:new Date().toISOString()};await dbPut(book);localBooks=await dbAll();
+  // Backfill the relay's retained copy (covers items queued before
+  // queue-time retention shipped); best-effort.
+  relayPost({action:'storeText',bookId:book.id,title:book.title,text:book.text,tags:book.tags,source:'pwa'}).catch(()=>{})}
  cur=book;const parsed=tokenize(book.text||'');tokens=parsed.tokens;chapters=parsed.chapters;
- const pos=store.get('pos.'+book.id,null);idx=pos?Math.min(pos.idx,tokens.length-1):0;
+ idx=resolvePos(book);
  readTimes=[];readAccum=0;$('bookTitle').textContent=book.title;show('readerView');renderWord();renderChapters();
 }
-function savePos(){if(cur)store.set('pos.'+cur.id,{idx,total:tokens.length,at:Date.now()})}
+// Last-writer-wins across: this device, relay position record, and the
+// hardware index percent (timestamped by the last index sync).
+function resolvePos(book){
+ const cands=[];
+ const local=store.get('pos.'+book.id,null);
+ if(local&&local.total)cands.push({at:local.at||0,idx:local.total===tokens.length?local.idx:Math.round(local.idx/local.total*tokens.length)});
+ const rp=remotePositions[book.id];
+ if(rp)cands.push({at:Date.parse(rp.updated)||0,idx:rp.total===tokens.length?rp.idx:Math.round((rp.pct||0)/100*tokens.length)});
+ const rb=remoteBooks.find(x=>x.id===book.id);
+ if(rb&&rb.percent>0&&indexUpdated)cands.push({at:Date.parse(indexUpdated)||0,idx:Math.round(rb.percent/100*tokens.length)});
+ if(!cands.length)return 0;
+ cands.sort((a,b)=>b.at-a.at);
+ return Math.max(0,Math.min(cands[0].idx,tokens.length-1));
+}
+let posPushTimer=null;
+function savePos(){if(!cur)return;const at=Date.now();store.set('pos.'+cur.id,{idx,total:tokens.length,at});
+ if(!store.get('token',''))return;
+ clearTimeout(posPushTimer);
+ posPushTimer=setTimeout(()=>{if(!cur)return;
+  relayPost({action:'position',bookId:cur.id,idx,total:tokens.length,
+   pct:tokens.length?100*idx/tokens.length:0,updated:at,source:'pwa'})
+   .then(j=>{if(j.position)remotePositions[cur.id]=j.position}).catch(()=>{})},1500)}
 function measured(){const now=readAccum+(playing&&readStart?performance.now()-readStart:0);const win=readTimes.filter(t=>now-t<=60000);if(now<5000||win.length<5)return null;const span=Math.min(now,60000);return Math.round(win.length/(span/60000))}
 function renderWord(){
  const t=tokens[idx];if(!t){$('wPre').textContent='';$('wOrp').textContent='THE END';$('wPost').textContent='';return}
@@ -114,6 +180,46 @@ function schedule(){
 function play(){if(playing||!tokens.length)return;playing=true;resumeBeat=true;readStart=performance.now();nextAt=0;$('playBtn').textContent='Pause';schedule()}
 function pause(){if(!playing)return;playing=false;clearTimeout(timer);if(readStart)readAccum+=performance.now()-readStart;readStart=null;$('playBtn').textContent='Play';savePos();renderWord()}
 $('playBtn').onclick=()=>playing?pause():play();
+// Quotes journal (localStorage; export/share for safekeeping)
+const getQuotes=()=>store.get('quotes',[]);
+function clipQuote(seconds){
+ if(!cur||!tokens.length)return;
+ const c=clipRange(tokens,idx,seconds,wpm);if(!c.text)return;
+ const t=tokens[idx];
+ const q={id:'q'+Date.now(),text:c.text,title:cur.title,author:authorOf(cur),
+  chapter:t&&t.chapter>=0&&chapters[t.chapter]?chapters[t.chapter].title:'',
+  at:new Date().toISOString(),pct:tokens.length?Math.round(100*idx/tokens.length):0,
+  wpm,seconds,bookId:cur.id,idx};
+ const list=getQuotes();list.unshift(q);store.set('quotes',list);
+ $('clipStatus').textContent=`Saved ${seconds}s clip (${c.end-c.start+1} words) to Quotes ✓`;
+ setTimeout(()=>$('clipStatus').textContent='',3000);
+}
+$('clip10').onclick=()=>clipQuote(10);
+$('clip30').onclick=()=>clipQuote(30);
+async function shareText(title,text,copyOnly){
+ if(!copyOnly&&navigator.share){try{await navigator.share({title,text});return}catch(e){if(e.name==='AbortError')return}}
+ try{await navigator.clipboard.writeText(text);$('quotesStatus').textContent='Copied to clipboard ✓'}catch(e){$('quotesStatus').textContent='Copy failed — use Export instead'}
+}
+function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+function renderQuotes(){
+ const q=($('quoteSearch').value||'').toLowerCase();
+ const list=getQuotes().filter(x=>!q||(x.text+' '+x.title+' '+(x.author||'')+' '+(x.chapter||'')).toLowerCase().includes(q));
+ $('quotesStatus').textContent=getQuotes().length?`${list.length} of ${getQuotes().length} quotes`:'No quotes yet — clip while reading.';
+ $('quoteList').innerHTML='';
+ for(const x of list){const d=document.createElement('div');d.className='book quote';
+  d.innerHTML='<blockquote></blockquote><div class="muted"></div><div class="row"><button data-a="copy">Copy</button><button data-a="share">Share</button><button data-a="del">Delete</button></div>';
+  d.querySelector('blockquote').textContent=x.text;
+  d.querySelector('.muted').textContent=[x.title,x.author&&x.author!=='Unknown'?x.author:'',x.chapter||'',new Date(x.at).toLocaleString(),x.pct!=null?x.pct+'%':'',x.wpm?x.wpm+' wpm':''].filter(Boolean).join(' · ');
+  d.querySelector('[data-a=copy]').onclick=()=>shareText(x.title,quoteToMarkdown(x),true);
+  d.querySelector('[data-a=share]').onclick=()=>shareText(x.title,quoteToMarkdown(x));
+  d.querySelector('[data-a=del]').onclick=()=>{if(confirm('Delete this quote?')){store.set('quotes',getQuotes().filter(y=>y.id!==x.id));renderQuotes()}};
+  $('quoteList').appendChild(d)}
+}
+$('quoteSearch').oninput=renderQuotes;
+$('exportMd').onclick=()=>download('speed-reader-quotes.md',quotesToMarkdown(getQuotes()),'text/markdown');
+$('exportTxt').onclick=()=>download('speed-reader-quotes.txt',quotesToText(getQuotes()),'text/plain');
+$('shareQuotes').onclick=()=>shareText('Speed Reader Quotes',quotesToMarkdown(getQuotes()));
+$('copyQuotes').onclick=async()=>{try{await navigator.clipboard.writeText(quotesToMarkdown(getQuotes()));$('quotesStatus').textContent='All quotes copied ✓'}catch(e){$('quotesStatus').textContent='Copy failed — use Export'}};
 function setWpm(v){wpm=Math.min(1000,Math.max(100,v));store.set('wpm',wpm);readTimes=[];readAccum=playing?0:readAccum;if(playing)readStart=performance.now();renderWord()}
 $('wpm').oninput=e=>setWpm(+e.target.value);$('slower').onclick=()=>setWpm(wpm-25);$('faster').onclick=()=>setWpm(wpm+25);
 function seekSeconds(sec){const words=Math.round(sec*wpm/60);idx=Math.min(tokens.length-1,Math.max(0,idx+words));nextAt=0;renderWord();savePos()}
@@ -126,12 +232,16 @@ $('stage').addEventListener('touchend',e=>{const dx=e.changedTouches[0].clientX-
 $('stage').addEventListener('click',e=>{if(!('ontouchstart'in window))playing?pause():play()});
 function renderChapters(){$('chapterList').innerHTML='';chapters.forEach((c,i)=>{const b=document.createElement('button');b.className='chap';b.textContent=(i+1)+'. '+c.title;b.onclick=()=>{idx=c.index;renderWord();savePos()};$('chapterList').appendChild(b)})}
 $('chaptersBtn').onclick=()=>$('chapterList').scrollIntoView({behavior:'smooth'});
-async function addLocal(title,text){const book={id:'local:'+Date.now(),title:title||'Untitled',text,tags:['Local'],added:new Date().toISOString()};await dbPut(book);localBooks=await dbAll();openBook(book)}
+async function addLocal(title,text){const book={id:'local:'+Date.now(),title:title||'Untitled',text,tags:['Local'],added:new Date().toISOString()};await dbPut(book);localBooks=await dbAll();
+ // Push to the relay so the text is downloadable elsewhere and matches
+ // the hardware book by title; best-effort, only with a token set.
+ if(store.get('token',''))relayPost({action:'storeText',bookId:book.id,title:book.title,text,tags:book.tags,source:'pwa'}).then(()=>syncLibrary()).catch(()=>{});
+ openBook(book)}
 $('addPaste').onclick=()=>{if($('pasteText').value.trim())addLocal($('pasteTitle').value.trim(),$('pasteText').value)};
 $('fileInput').onchange=async e=>{const f=e.target.files[0];if(f)addLocal(f.name.replace(/\.txt$/i,''),await f.text())};
 $('saveToken').onclick=async()=>{store.set('token',$('tokenInput').value.trim());show('libraryView');await syncLibrary()};
-$('clearToken').onclick=()=>{store.set('token','');$('tokenInput').value='';remoteBooks=[];queued=[];renderLibrary()};
-document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();savePos()}});
+$('clearToken').onclick=()=>{store.set('token','');$('tokenInput').value='';remoteBooks=[];queued=[];storedTexts=[];remotePositions={};renderLibrary()};
+document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();savePos()}else syncLibrary()});
 (async()=>{localBooks=await dbAll();renderLibrary();syncLibrary();
  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();

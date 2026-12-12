@@ -14,3 +14,5 @@ input,textarea{width:100%;font:inherit;padding:12px;border:1px solid var(--borde
 #wPre{position:absolute;right:62%;text-align:right}#wOrp{position:absolute;left:38%;transform:translateX(-50%);color:var(--orp);font-weight:700}#wPost{position:absolute;left:calc(38% + .32em)}
 .progress{height:8px;background:var(--card);border-radius:99px;overflow:hidden}#bar{height:100%;width:0;background:var(--accent)}
 .chap{display:block;width:100%;text-align:left;margin:6px 0}
+.quote blockquote{margin:0 0 8px;font-size:17px;line-height:1.45;white-space:pre-wrap}
+header div{display:flex;gap:6px}

@@ -1,2 +1,17 @@
 # Speed Reader PWA
 iPhone RSVP reader. Install: open https://jonschening.github.io/speed-reader/ in Safari, Share > Add to Home Screen. Paste relay token in Settings (stored localStorage only, never committed).
+
+Sync (relay @11, 2026-12-12): library index + stored-text list + positions
+come from one `?action=library` call. Hardware books whose text the relay
+retained (queued via extension since 2026-12-12, acked with bookId, or
+pushed from here via paste/upload) download via `?action=bookText`
+(exact bookId, else normalized-title match) and are stored locally under
+the hardware bookId. Books that exist only on the reader show as
+"text not in relay yet" until re-queued once. Positions push to the relay
+(debounced, `action:"position"`) and resolve last-writer-wins across this
+device, the relay record, and the hardware index percent.
+
+Quotes journal (2026-12-12): Clip last 10s / 30s in the reader captures the
+tokens shown in that dwell window at current WPM (playing or paused), saved
+to localStorage with title/author/chapter/date/position/WPM. Quotes view:
+search, copy/share/delete per quote, export .md/.txt, share/copy all.
