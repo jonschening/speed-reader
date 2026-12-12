@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v8 (2026-12-12 portrait thumb controls)';
+const APP_VERSION='v9 (2026-12-12 tap-edge speed)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -245,13 +245,26 @@ $('copyQuotes').onclick=async()=>{try{await navigator.clipboard.writeText(quotes
 function setWpm(v){wpm=Math.min(1000,Math.max(100,v));store.set('wpm',wpm);readTimes=[];readAccum=playing?0:readAccum;if(playing)readStart=performance.now();renderWord()}
 $('wpm').oninput=e=>setWpm(+e.target.value);$('slower').onclick=()=>setWpm(wpm-25);$('faster').onclick=()=>setWpm(wpm+25);
 function seekSeconds(sec){const words=Math.round(sec*wpm/60);idx=Math.min(tokens.length-1,Math.max(0,idx+words));nextAt=0;renderWord();savePos()}
-// gestures
-let tx=0,ty=0,tt=0;
+// gestures: swipe seek; while playing, tap left/right edge of stage
+// -25/+25 WPM (outer 28% each side), tap center pauses. Paused: tap resumes.
+let tx=0,ty=0,tt=0,wpmToastTimer=null;
+function showWpmToast(delta,before){
+ const t=$('wpmToast');if(!t)return;
+ t.textContent=wpm===before?`${wpm} wpm · ${delta<0?'min':'max'}`:`${delta>0?'+':'−'}25 · ${wpm} wpm`;
+ t.classList.add('show');clearTimeout(wpmToastTimer);
+ wpmToastTimer=setTimeout(()=>t.classList.remove('show'),900);
+}
+function stageTap(clientX){
+ if(!playing){play();return}
+ const r=$('stage').getBoundingClientRect(),rel=r.width?(clientX-r.left)/r.width:.5;
+ if(rel<.28||rel>.72){const delta=rel<.28?-25:25,before=wpm;setWpm(wpm+delta);showWpmToast(delta,before)}
+ else pause();
+}
 $('stage').addEventListener('touchstart',e=>{tx=e.touches[0].clientX;ty=e.touches[0].clientY;tt=Date.now()},{passive:true});
 $('stage').addEventListener('touchend',e=>{const dx=e.changedTouches[0].clientX-tx,dy=e.changedTouches[0].clientY-ty;
  if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)){if(dx>0){const now=Date.now();backSeq=(now-lastBack<2000)?backSeq+1:0;lastBack=now;seekSeconds(backSeq===0?-10:-30)}else{backSeq=0;seekSeconds(60)}}
- else if(Date.now()-tt<400){playing?pause():play()}},{passive:true});
-$('stage').addEventListener('click',e=>{if(!('ontouchstart'in window))playing?pause():play()});
+ else if(Date.now()-tt<400&&Math.abs(dx)<30&&Math.abs(dy)<30){stageTap(e.changedTouches[0].clientX)}},{passive:true});
+$('stage').addEventListener('click',e=>{if(!('ontouchstart'in window))stageTap(e.clientX)});
 let armedChapter=-1,armedTimer=null,undoIdx=null;
 function renderChapters(){$('chapterList').innerHTML='';armedChapter=-1;chapters.forEach((c,i)=>{const b=document.createElement('button');b.className='chap';b.textContent=(i+1)+'. '+c.title;b.onclick=()=>{
  if(armedChapter!==i){armedChapter=i;renderChapterArm();clearTimeout(armedTimer);armedTimer=setTimeout(()=>{armedChapter=-1;renderChapterArm()},3000);return}
@@ -275,8 +288,8 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();sa
  if('serviceWorker'in navigator){
   let refreshing=false;
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
-    if(refreshing||sessionStorage.getItem('sr.swReloaded')==='8')return;
-    refreshing=true;sessionStorage.setItem('sr.swReloaded','8');location.reload();
+    if(refreshing||sessionStorage.getItem('sr.swReloaded')==='9')return;
+    refreshing=true;sessionStorage.setItem('sr.swReloaded','9');location.reload();
   });
   navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(reg=>{
     reg.update().catch(()=>{});

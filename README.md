@@ -23,3 +23,6 @@ Chapters, progress/meta, and speed controls. Chapter list opens only
 via Chapters while paused (tap-to-arm, second tap opens, Undo after).
 Portrait (v8): Clip/▶⏸ buttons move to a bottom thumb-height row and
 the RSVP stage uses the full screen width; landscape keeps the right rail.
+Tap-edge speed (v9): while playing, tap the left edge of the stage for
+-25 WPM, right edge for +25 WPM (outer 28% each side), center to pause;
+a brief WPM toast confirms the new speed. Swipe seek unchanged.
