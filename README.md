@@ -21,3 +21,5 @@ ticks, right-side Clip 10s/30s buttons, and a ▶/⏸ icon button below
 them show. Tap word (or ⏸) to pause and reveal title, Library/Quotes/
 Chapters, progress/meta, and speed controls. Chapter list opens only
 via Chapters while paused (tap-to-arm, second tap opens, Undo after).
+Portrait (v8): Clip/▶⏸ buttons move to a bottom thumb-height row and
+the RSVP stage uses the full screen width; landscape keeps the right rail.

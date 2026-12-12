@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v7 (2026-12-12 minimal reader)';
+const APP_VERSION='v8 (2026-12-12 portrait thumb controls)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -275,8 +275,8 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();sa
  if('serviceWorker'in navigator){
   let refreshing=false;
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
-    if(refreshing||sessionStorage.getItem('sr.swReloaded')==='7')return;
-    refreshing=true;sessionStorage.setItem('sr.swReloaded','7');location.reload();
+    if(refreshing||sessionStorage.getItem('sr.swReloaded')==='8')return;
+    refreshing=true;sessionStorage.setItem('sr.swReloaded','8');location.reload();
   });
   navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(reg=>{
     reg.update().catch(()=>{});

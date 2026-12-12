@@ -93,3 +93,14 @@ body.playing #stage{flex:1 1 auto;height:auto;min-height:118px}
  #chapterList{overflow-y:auto;min-height:0;flex:0 1 auto}
  .clipRow{width:104px}
 }
+
+/* v8 portrait: clip/play at thumb height bottom, RSVP full width.
+   Landscape keeps right rail (rules above unchanged). */
+@media (orientation:portrait){
+ body.reader-mode #readerView{padding-right:0;padding-bottom:calc(104px + env(safe-area-inset-bottom))}
+ body.playing #readerView{padding:calc(6px + env(safe-area-inset-top)) 10px calc(104px + env(safe-area-inset-bottom)) 10px}
+ body.playing #stage{width:100%}
+ .clipRow{left:calc(12px + env(safe-area-inset-left));right:calc(12px + env(safe-area-inset-right));top:auto;bottom:calc(14px + env(safe-area-inset-bottom));transform:none;flex-direction:row;width:auto;gap:10px}
+ .clipRow button{flex:1 1 0;width:auto;min-height:64px;padding:10px 6px}
+ .clipRow #playBtn{flex:.75 1 0;font-size:30px}
+}
