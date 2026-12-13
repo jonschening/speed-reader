@@ -108,3 +108,13 @@ body.playing #stage{flex:1 1 auto;height:auto;min-height:118px}
 /* v9 tap-edge speed: brief WPM toast, otherwise minimal playing UI */
 #wpmToast{position:fixed;top:calc(14px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:40;background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:999px;padding:8px 16px;font-size:17px;font-weight:700;opacity:0;pointer-events:none;transition:opacity .18s ease;white-space:nowrap}
 #wpmToast.show{opacity:1}
+
+/* v11: merged send-to-device picker — inline confirmation on the book row */
+.bookActions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+.deviceBtn{min-height:44px;font-weight:700}
+.deviceStatus{font-size:14px;line-height:1.3}
+.deviceStatus.sending{color:var(--muted)}
+.deviceStatus.sent{color:#16794c;font-weight:700}
+body.dark .deviceStatus.sent{color:#57d99a}
+.deviceStatus.error{color:#c0392b;font-weight:700}
+body.dark .deviceStatus.error{color:#ff8a7a}

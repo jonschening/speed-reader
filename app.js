@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v10 (unified quotes)';
+const APP_VERSION='v11 (open on reader)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -62,6 +62,7 @@ function quotesToMarkdown(list){return '# Speed Reader Quotes\n\n'+list.map(quot
 function quotesToText(list){return list.map(q=>'"'+q.text+'"\n— '+[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',new Date(q.at).toLocaleString()].filter(Boolean).join(', ')).join('\n\n')+'\n'}
 // State
 let localBooks=[],remoteBooks=[],queued=[],storedTexts=[],remotePositions={},indexUpdated=null,sort=store.get('sort','newest'),tagFilter=null;
+const deviceSendStatus={}; // bookId -> {state:'sending'|'sent'|'error',text}; kept across library re-renders
 let cur=null,tokens=[],chapters=[],idx=0,playing=false,timer=null,nextAt=0,resumeBeat=false,backSeq=0,lastBack=0;
 let wpm=store.get('wpm',350),readTimes=[],readStart=null,readAccum=0;
 function authorOf(b){if(b.author)return b.author;const m=(b.title||'').match(/^(.+?)\s+-\s+(.+)$/);return m?m[1]:'Unknown'}
@@ -95,9 +96,27 @@ async function syncLibrary(){
 }
 function allBooks(){
  const localIds=new Set(localBooks.map(b=>b.id));
- const remote=remoteBooks.filter(b=>!localIds.has(b.id)).map(b=>({...b,remote:true}));
+ const local=localBooks.map(b=>{const rb=remoteBooks.find(x=>x.id===b.id||normTitle(x.title)===normTitle(b.title));return{...b,onDevice:!!rb,deviceBookId:rb?rb.id:null}});
+ const remote=remoteBooks.filter(b=>!localIds.has(b.id)&&!local.some(x=>x.deviceBookId===b.id)).map(b=>({...b,remote:true,onDevice:true,deviceBookId:b.id}));
  const q=queued.filter(i=>!localIds.has('queue:'+i.id)).map(i=>({id:'queue:'+i.id,queueId:i.id,title:i.title,tags:i.tags||[],added:i.created,queued:true}));
- return[...localBooks,...q,...remote];
+ return[...local,...q,...remote];
+}
+async function sendToReader(b,btn,status){
+ const deviceId=b.deviceBookId||b.id;const prior=deviceSendStatus[deviceId];
+ if(prior&&prior.state==='sending')return;
+ deviceSendStatus[deviceId]={state:'sending',text:'Sending to reader…'};
+ btn.disabled=true;btn.textContent='Sending…';status.className='deviceStatus sending';status.textContent=deviceSendStatus[deviceId].text;
+ try{
+  await relayPost({action:'command',cmd:'open',bookId:deviceId,chapter:-1});
+  deviceSendStatus[deviceId]={state:'sent',text:'✓ Sent — wake reader or Menu → Check queue now'};
+ }catch(e){
+  deviceSendStatus[deviceId]={state:'error',text:'Failed: '+e.message};
+ }
+ // Update this exact row in place: no scroll-to-top status hunt. If the
+ // list re-rendered meanwhile, deviceSendStatus repaints it there too.
+ const done=deviceSendStatus[deviceId];
+ btn.disabled=false;btn.textContent=done.state==='sent'?'Sent ✓ — send again':'Open on reader';
+ status.className='deviceStatus '+done.state;status.textContent=done.text;
 }
 function renderLibrary(){
  document.querySelectorAll('#sortSeg button').forEach(b=>b.classList.toggle('on',b.dataset.sort===sort));
@@ -113,7 +132,19 @@ function renderLibrary(){
   const pct=(rp&&(!pos||Date.parse(rp.updated)>(pos.at||0)))?Math.round(rp.pct):pos&&pos.total?Math.round(100*pos.idx/pos.total):(b.percent||0);
   d.innerHTML=`<h3></h3><div class="muted"></div>`;
   d.querySelector('h3').textContent=b.title;
-  d.querySelector('.muted').textContent=[authorOf(b)!=='Unknown'?authorOf(b):'',(b.tags||[]).join(', '),pct? pct+'% read':'',b.queued?'queued — tap to download':b.remote?(hasStoredText(b)?'tap to download from relay':'on hardware reader (text not in relay yet)'):'downloaded'].filter(Boolean).join(' · ');
+  d.querySelector('.muted').textContent=[authorOf(b)!=='Unknown'?authorOf(b):'',(b.tags||[]).join(', '),pct? pct+'% read':'',b.queued?'queued — tap to download':b.remote?(hasStoredText(b)?'tap card to read on phone':'on hardware reader (phone text not in relay yet)'):'downloaded'].filter(Boolean).join(' · ');
+  if(b.onDevice){
+   const actions=document.createElement('div');actions.className='bookActions';
+   const btn=document.createElement('button');btn.type='button';btn.className='deviceBtn';
+   const status=document.createElement('span');status.setAttribute('aria-live','polite');
+   const saved=deviceSendStatus[b.deviceBookId||b.id];
+   btn.disabled=!!saved&&saved.state==='sending';
+   btn.textContent=saved&&saved.state==='sending'?'Sending…':saved&&saved.state==='sent'?'Sent ✓ — send again':'Open on reader';
+   status.className='deviceStatus'+(saved?' '+saved.state:'');
+   status.textContent=saved?saved.text:'';
+   btn.onclick=e=>{e.stopPropagation();sendToReader(b,btn,status)};
+   actions.append(btn,status);d.appendChild(actions);
+  }
   d.onclick=()=>openBook(b);$('books').appendChild(d)}
 }
 document.querySelectorAll('#sortSeg button').forEach(b=>b.onclick=()=>{sort=b.dataset.sort;store.set('sort',sort);renderLibrary()});

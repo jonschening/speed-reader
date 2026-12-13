@@ -26,3 +26,12 @@ the RSVP stage uses the full screen width; landscape keeps the right rail.
 Tap-edge speed (v9): while playing, tap the left edge of the stage for
 -25 WPM, right edge for +25 WPM (outer 28% each side), center to pause;
 a brief WPM toast confirms the new speed. Swipe seek unchanged.
+
+Open on reader (v11, 2026-12-13): the old separate Apps Script phone
+library page is merged into this PWA. Every book known to be on the
+hardware reader (remote index entry, or a downloaded copy with the same
+hardware bookId) gets an “Open on reader” button. Tapping it queues the
+relay `command/open` for the reader's next queue check and shows
+Sending/Sent/Failed inline on that exact book row — no scrolling to a
+status line at the top. The Apps Script relay remains the backend; only
+its standalone library page is retired.
