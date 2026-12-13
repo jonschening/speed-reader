@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v15 (sentence clips)';
+const APP_VERSION='v16 (comments)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -193,12 +193,100 @@ function clipRange(toks,endIdx,seconds,wpm){
  return{start,end,text:text.trim()};
 }
 // clip-range-pure-end
-function quoteToMarkdown(q){
- const meta=[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',q.url||'',new Date(q.at).toLocaleString(),q.pct!=null?q.pct+'%':'',q.wpm?q.wpm+' wpm':'',q.seconds?'clip '+q.seconds+'s':''].filter(Boolean).join(' · ');
- return q.text.split(/\n\n+/).map(p=>'> '+p).join('\n>\n')+(q.commentary?'\n\n'+q.commentary:'')+'\n\n— '+meta+((q.tags&&q.tags.length)?' · '+q.tags.map(t=>'#'+t).join(' '):'');
+// Journal comments (v16): each comment is its own timestamped record.
+// Schema (shared with the extension + relay):
+//   entry.comments: [{id,text,at,updatedAt}] sorted by at ascending
+//   entry.commentsDeleted: [{id,deletedAt}] tombstones
+//   entry.commentary: DERIVED — comment texts joined "\n\n", cap 5000
+// Legacy entries (no comments array, non-empty commentary) migrate to
+// one deterministic comment so every client derives the same id.
+// journal-comments-pure-start
+function stableHash(s){
+ s=String(s==null?'':s);
+ let h=5381;for(let i=0;i<s.length;i++)h=((h*33)^s.charCodeAt(i))>>>0;
+ let h2=52711;for(let i=s.length-1;i>=0;i--)h2=((h2*31)^s.charCodeAt(i))>>>0;
+ return h.toString(36)+h2.toString(36);
 }
-function quotesToMarkdown(list){return '# Speed Reader Quotes\n\n'+list.map(quoteToMarkdown).join('\n\n---\n\n')+'\n'}
-function quotesToText(list){return list.map(q=>'"'+q.text+'"\n— '+[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',new Date(q.at).toLocaleString()].filter(Boolean).join(', ')).join('\n\n')+'\n'}
+function validDateMs(v){const t=Date.parse(v);return Number.isFinite(t)?t:null}
+function isoOr(v,fallback){const t=validDateMs(v);return t==null?fallback:new Date(t).toISOString()}
+function deriveCommentary(comments){return comments.map(c=>c.text).join('\n\n').slice(0,5000)}
+function normalizeEntryComments(entry){
+ const e=(entry&&typeof entry==='object')?entry:{};
+ const entryAt=validDateMs(e.at),entryUpdated=validDateMs(e.updatedAt);
+ const fallbackAt=new Date(entryAt!=null?entryAt:(entryUpdated!=null?entryUpdated:0)).toISOString();
+ // Tombstones: dedupe by id (latest deletedAt wins), sorted for stability.
+ const tomb=new Map();
+ for(const d of Array.isArray(e.commentsDeleted)?e.commentsDeleted:[]){
+  if(!d||typeof d!=='object'||!d.id)continue;
+  const id=String(d.id),deletedAt=isoOr(d.deletedAt,fallbackAt);
+  if(!tomb.has(id)||deletedAt>tomb.get(id).deletedAt)tomb.set(id,{id,deletedAt});
+ }
+ const commentsDeleted=[...tomb.values()].sort((a,b)=>a.deletedAt.localeCompare(b.deletedAt)||a.id.localeCompare(b.id));
+ let comments=[];
+ if(Array.isArray(e.comments)){
+  const byId=new Map();
+  for(const c of e.comments){
+   if(!c||typeof c!=='object'||!c.id||typeof c.text!=='string'||!c.text.trim())continue;
+   const id=String(c.id);if(tomb.has(id))continue;
+   const at=isoOr(c.at,fallbackAt);
+   let updatedAt=isoOr(c.updatedAt,at);if(updatedAt<at)updatedAt=at;
+   const comment={id,text:c.text.trim(),at,updatedAt};
+   if(!byId.has(id)||updatedAt>=byId.get(id).updatedAt)byId.set(id,comment);
+  }
+  comments=[...byId.values()];
+ }else if(typeof e.commentary==='string'&&e.commentary.trim()){
+  const id='c-legacy-'+stableHash(e.id);
+  if(!tomb.has(id)){
+   // at/updatedAt = max(entry.at, entry.updatedAt if its year > 2001)
+   const upd=(entryUpdated!=null&&new Date(entryUpdated).getUTCFullYear()>2001)?entryUpdated:null;
+   const t=Math.max(entryAt!=null?entryAt:-Infinity,upd!=null?upd:-Infinity);
+   const at=new Date(Number.isFinite(t)?t:0).toISOString();
+   comments=[{id,text:e.commentary.trim(),at,updatedAt:at}];
+  }
+ }
+ comments.sort((a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id));
+ return{...e,comments,commentsDeleted,commentary:deriveCommentary(comments)};
+}
+function normalizeQuoteList(list){return(Array.isArray(list)?list:[]).filter(x=>x&&typeof x==='object').map(normalizeEntryComments)}
+function newCommentId(nowMs){return 'c-'+nowMs.toString(36)+'-'+(Math.random().toString(36).slice(2)+'000000').slice(0,6)}
+function commentNow(now){const t=now==null?Date.now():(now instanceof Date?now.getTime():validDateMs(now));return Number.isFinite(t)?t:Date.now()}
+function addCommentTo(entry,text,now){
+ const e=normalizeEntryComments(entry),clean=String(text||'').trim();
+ if(!clean)return e;
+ const t=commentNow(now),at=new Date(t).toISOString();
+ const comments=[...e.comments,{id:newCommentId(t),text:clean,at,updatedAt:at}]
+  .sort((a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id));
+ return{...e,comments,commentary:deriveCommentary(comments),updatedAt:at};
+}
+function editCommentIn(entry,commentId,text,now){
+ const e=normalizeEntryComments(entry),clean=String(text||'').trim();
+ if(!clean||!e.comments.some(c=>c.id===commentId))return e;
+ const at=new Date(commentNow(now)).toISOString();
+ const comments=e.comments.map(c=>c.id===commentId?{...c,text:clean,updatedAt:at}:c);
+ return{...e,comments,commentary:deriveCommentary(comments),updatedAt:at};
+}
+function deleteCommentFrom(entry,commentId,now){
+ const e=normalizeEntryComments(entry);
+ if(!e.comments.some(c=>c.id===commentId))return e;
+ const deletedAt=new Date(commentNow(now)).toISOString();
+ const comments=e.comments.filter(c=>c.id!==commentId);
+ const commentsDeleted=[...e.commentsDeleted.filter(d=>d.id!==commentId),{id:commentId,deletedAt}]
+  .sort((a,b)=>a.deletedAt.localeCompare(b.deletedAt)||a.id.localeCompare(b.id));
+ return{...e,comments,commentsDeleted,commentary:deriveCommentary(comments),updatedAt:deletedAt};
+}
+// journal-comments-pure-end
+function commentTimeLabel(c){
+ const at=new Date(c.at),label=isNaN(at)?String(c.at||''):at.toLocaleString();
+ return label+(c.updatedAt&&c.updatedAt!==c.at?' · edited '+new Date(c.updatedAt).toLocaleString():'');
+}
+function quoteToMarkdown(raw){
+ const q=normalizeEntryComments(raw);
+ const meta=[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',q.url||'',new Date(q.at).toLocaleString(),q.pct!=null?q.pct+'%':'',q.wpm?q.wpm+' wpm':'',q.seconds?'clip '+q.seconds+'s':''].filter(Boolean).join(' · ');
+ const comments=q.comments.map(c=>'\n\nComment · '+commentTimeLabel(c)+':\n'+c.text).join('');
+ return String(q.text||'').split(/\n\n+/).map(p=>'> '+p).join('\n>\n')+comments+'\n\n— '+meta+((q.tags&&q.tags.length)?' · '+q.tags.map(t=>'#'+t).join(' '):'');
+}
+function quotesToMarkdown(list){return '# Speed Reader Quotes\n\n'+normalizeQuoteList(list).map(quoteToMarkdown).join('\n\n---\n\n')+'\n'}
+function quotesToText(list){return normalizeQuoteList(list).map(q=>'"'+q.text+'"'+q.comments.map(c=>'\n\nComment · '+commentTimeLabel(c)+':\n'+c.text).join('')+'\n— '+[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',new Date(q.at).toLocaleString(),(q.tags&&q.tags.length)?q.tags.map(t=>'#'+t).join(' '):''].filter(Boolean).join(', ')).join('\n\n')+'\n'}
 // State
 let localBooks=[],remoteBooks=[],queued=[],storedTexts=[],remotePositions={},indexUpdated=null,sort=store.get('sort','newest'),tagFilter=null;
 const deviceSendStatus={}; // bookId -> {state:'sending'|'sent'|'error',text}; kept across library re-renders
@@ -391,14 +479,21 @@ if(synth()){populateVoices();synth().onvoiceschanged=populateVoices}
 syncListenUI();
 // Quotes journal: localStorage + relay sync (unified with web extension
 // highlights and hardware reader clips). Merge by id; deletions tombstoned.
-const getQuotes=()=>store.get('quotes',[]);
+// Normalize (and persist migration) on every local read, so legacy
+// entries gain comments[]/commentsDeleted[]/derived commentary before
+// render, search, export, or sync — without bumping entry updatedAt.
+const getQuotes=()=>{
+ const raw=store.get('quotes',[]),list=normalizeQuoteList(raw);
+ if(JSON.stringify(list)!==JSON.stringify(raw))store.set('quotes',list);
+ return list;
+};
 let quotesSyncing=false;
 async function syncQuotes(){
  if(quotesSyncing||!store.get('token',''))return;quotesSyncing=true;
  try{
   const deleted=store.get('quotesDeleted',[]);
   const r=await relayPost({action:'syncQuotes',quotes:getQuotes(),deleted});
-  if(Array.isArray(r.quotes))store.set('quotes',r.quotes);
+  if(Array.isArray(r.quotes))store.set('quotes',normalizeQuoteList(r.quotes));
   if(Array.isArray(r.deleted))store.set('quotesDeleted',r.deleted);
   if(!$('quotesView').hidden)renderQuotes(true);
  }catch(e){/* offline: local journal still works */}
@@ -411,7 +506,7 @@ function clipQuote(seconds){
  const q={id:'q'+Date.now(),text:c.text,title:cur.title,author:authorOf(cur),
   chapter:t&&t.chapter>=0&&chapters[t.chapter]?chapters[t.chapter].title:'',
   at:new Date().toISOString(),pct:tokens.length?Math.round(100*idx/tokens.length):0,
-  wpm,seconds,bookId:cur.id,idx,commentary:'',tags:[],updatedAt:new Date().toISOString()};
+  wpm,seconds,bookId:cur.id,idx,comments:[],commentsDeleted:[],commentary:'',tags:[],updatedAt:new Date().toISOString()};
  const list=getQuotes();list.unshift(q);store.set('quotes',list);syncQuotes();
  $('clipStatus').textContent=`Saved ${seconds}s clip (${c.end-c.start+1} words) to Quotes ✓`;
  const btn=$(seconds===10?'clip10':'clip30'),label=btn.innerHTML;btn.innerHTML='✓ Saved';
@@ -442,20 +537,32 @@ function filteredQuotes(){
  const tag=$('quoteTagFilter')?$('quoteTagFilter').value:'';
  return getQuotes().slice().sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))
   .filter(x=>(journalKind==='all'||(journalKind==='questions')===isQuestion(x))&&(!title||x.title===title)&&(!tag||quoteTags(x).includes(tag))&&
-   (!q||(x.text+' '+x.title+' '+(x.author||'')+' '+(x.chapter||'')+' '+(x.url||'')+' '+(x.commentary||'')+' '+quoteTags(x).join(' ')).toLowerCase().includes(q)));
+   (!q||(x.text+' '+x.title+' '+(x.author||'')+' '+(x.chapter||'')+' '+(x.url||'')+' '+(x.commentary||'')+' '+x.comments.map(c=>c.text).join(' ')+' '+quoteTags(x).join(' ')).toLowerCase().includes(q)));
 }
-function saveQuoteEdit(x,text,commentary,tagsRaw){
+function persistQuoteEntry(edited,status){
+ store.set('quotes',getQuotes().map(y=>y.id===edited.id?edited:y));
+ syncQuotes();renderQuotes(true);
+ if(status)$('quotesStatus').textContent=status;
+}
+function saveQuoteEdit(x,text,tagsRaw){
  const clean=text.trim();if(!clean){$('quotesStatus').textContent='Quote text cannot be empty.';return false}
- const edited={...x,text:clean,commentary:commentary.trim(),
+ // Text/tags only — comments are edited separately, per comment.
+ // Re-read the freshest local copy so a sync meanwhile isn't clobbered.
+ const cur=getQuotes().find(y=>y.id===x.id)||x;
+ const edited={...normalizeEntryComments(cur),text:clean,
   tags:[...new Set(tagsRaw.split(',').map(t=>t.trim()).filter(Boolean))].slice(0,12),
   updatedAt:new Date().toISOString()};
- store.set('quotes',getQuotes().map(y=>y.id===x.id?edited:y));
- syncQuotes();renderQuotes(true);
- $('quotesStatus').textContent='Quote updated ✓ (syncs to extension)';
+ persistQuoteEntry(edited,'Quote updated ✓ (syncs to extension)');
  return true;
 }
 function renderQuotes(fromSync){
  if(!fromSync)syncQuotes();
+ // Preserve unsaved add-comment drafts across sync re-renders.
+ const drafts={};
+ document.querySelectorAll('#quoteList .quote[data-entry-id]').forEach(el=>{
+  const ta=el.querySelector('.qaddcomment textarea');
+  if(ta&&ta.value)drafts[el.dataset.entryId]=ta.value;
+ });
  fillQuoteFilters();
  const list=filteredQuotes();
  $('quotesStatus').textContent=getQuotes().length?`${list.length} of ${getQuotes().length} journal entries`:'No journal entries yet — clip while reading or add a discussion question.';
@@ -464,18 +571,46 @@ function renderQuotes(fromSync){
  for(const x of list){
   const date=String(x.at||'').slice(0,10)||'Unknown date';
   if(date!==lastDate){lastDate=date;const h=document.createElement('h3');h.className='qdate';h.dataset.date=date;h.textContent=date;$('quoteList').appendChild(h)}
-  const d=document.createElement('div');d.className='book quote';d.dataset.date=date;d.style.cursor='default';
-  d.innerHTML='<blockquote></blockquote><div class="qcommentary" hidden></div><div class="muted"></div><div class="row"><button data-a="edit">Edit</button><button data-a="copy">Copy</button><button data-a="share">Share</button><button data-a="del">Delete</button></div><div class="qedit" hidden><textarea data-f="text" rows="5" aria-label="Quote text (trim/edit)"></textarea><button data-a="keep">Keep selection (trim)</button><textarea data-f="commentary" rows="2" placeholder="Your commentary (optional)" aria-label="Commentary"></textarea><input data-f="tags" placeholder="Tags, comma-separated" aria-label="Tags"><div class="row"><button data-a="save" class="primary">Save edit</button><button data-a="cancel">Cancel</button></div></div>';
+  const d=document.createElement('div');d.className='book quote';d.dataset.date=date;d.dataset.entryId=x.id;d.style.cursor='default';
+  d.innerHTML='<blockquote></blockquote><div class="qcomments"></div><div class="muted qmeta"></div><div class="row"><button data-a="edit">Edit</button><button data-a="copy">Copy</button><button data-a="share">Share</button><button data-a="del">Delete</button></div><div class="qaddcomment"><textarea rows="2" placeholder="Add a comment…" aria-label="Add a comment"></textarea><div class="row"><button data-a="addcomment" class="primary">Add comment</button></div></div><div class="qedit" hidden><textarea data-f="text" rows="5" aria-label="Quote text (trim/edit)"></textarea><button data-a="keep">Keep selection (trim)</button><input data-f="tags" placeholder="Tags, comma-separated" aria-label="Tags"><div class="row"><button data-a="save" class="primary">Save edit</button><button data-a="cancel">Cancel</button></div></div>';
   d.querySelector('blockquote').textContent=x.text;
-  const com=d.querySelector('.qcommentary');if(x.commentary){com.hidden=false;com.textContent=x.commentary}
-  d.querySelector('.muted').textContent=[isQuestion(x)?'❓ Discussion question':'',x.title,x.author&&x.author!=='Unknown'?x.author:'',x.chapter||'',x.url||'',new Date(x.at).toLocaleString(),x.pct!=null?x.pct+'%':'',x.wpm?x.wpm+' wpm':'',quoteTags(x).map(t=>'#'+t).join(' ')].filter(Boolean).join(' · ');
+  const fresh=()=>getQuotes().find(y=>y.id===x.id);
+  const commentsEl=d.querySelector('.qcomments');
+  for(const c of x.comments){
+   const cd=document.createElement('div');cd.className='qcomment';
+   cd.innerHTML='<div class="qcommentText"></div><div class="muted qcommentMeta"></div><div class="row qcommentActions"><button data-ca="edit">Edit comment</button><button data-ca="del">Delete comment</button></div><div class="qcommentEdit" hidden><textarea rows="3" aria-label="Edit comment"></textarea><div class="row"><button data-ca="save" class="primary">Save comment</button><button data-ca="cancel">Cancel</button></div></div>';
+   cd.querySelector('.qcommentText').textContent=c.text;
+   cd.querySelector('.qcommentMeta').textContent=commentTimeLabel(c);
+   const ced=cd.querySelector('.qcommentEdit'),cta=ced.querySelector('textarea');
+   cd.querySelector('[data-ca=edit]').onclick=()=>{ced.hidden=!ced.hidden;if(!ced.hidden){cta.value=c.text;cta.focus()}};
+   cd.querySelector('[data-ca=cancel]').onclick=()=>{ced.hidden=true};
+   cd.querySelector('[data-ca=save]').onclick=()=>{
+    if(!cta.value.trim()){$('quotesStatus').textContent='Comment cannot be empty — use Delete comment to remove it.';return}
+    const cur=fresh();if(!cur){renderQuotes(true);$('quotesStatus').textContent='That entry is no longer in the journal.';return}
+    persistQuoteEntry(editCommentIn(cur,c.id,cta.value),'Comment updated ✓ (syncs to extension)');
+   };
+   cd.querySelector('[data-ca=del]').onclick=()=>{
+    if(!confirm('Delete this comment?'))return;
+    const cur=fresh();if(!cur){renderQuotes(true);$('quotesStatus').textContent='That entry is no longer in the journal.';return}
+    persistQuoteEntry(deleteCommentFrom(cur,c.id),'Comment deleted ✓ (syncs to extension)');
+   };
+   commentsEl.appendChild(cd);
+  }
+  d.querySelector('.qmeta').textContent=[isQuestion(x)?'❓ Discussion question':'',x.title,x.author&&x.author!=='Unknown'?x.author:'',x.chapter||'',x.url||'',new Date(x.at).toLocaleString(),x.pct!=null?x.pct+'%':'',x.wpm?x.wpm+' wpm':'',quoteTags(x).map(t=>'#'+t).join(' ')].filter(Boolean).join(' · ');
+  const addTa=d.querySelector('.qaddcomment textarea');
+  if(drafts[x.id])addTa.value=drafts[x.id];
+  d.querySelector('[data-a=addcomment]').onclick=()=>{
+   if(!addTa.value.trim()){$('quotesStatus').textContent='Write a comment first.';addTa.focus();return}
+   const cur=fresh();if(!cur){renderQuotes(true);$('quotesStatus').textContent='That entry is no longer in the journal.';return}
+   const text=addTa.value;addTa.value=''; // clear so draft-restore doesn't resurrect it
+   persistQuoteEntry(addCommentTo(cur,text),'Comment added ✓ (syncs to extension)');
+  };
   d.querySelector('[data-a=copy]').onclick=()=>shareText(x.title,quoteToMarkdown(x),true);
   d.querySelector('[data-a=share]').onclick=()=>shareText(x.title,quoteToMarkdown(x));
   d.querySelector('[data-a=del]').onclick=()=>{if(confirm('Delete this quote?')){store.set('quotes',getQuotes().filter(y=>y.id!==x.id));const del=store.get('quotesDeleted',[]);del.push({id:x.id});store.set('quotesDeleted',del);syncQuotes();renderQuotes(true)}};
   const ed=d.querySelector('.qedit');
   d.querySelector('[data-a=edit]').onclick=()=>{ed.hidden=!ed.hidden;
    ed.querySelector('[data-f=text]').value=x.text;
-   ed.querySelector('[data-f=commentary]').value=x.commentary||'';
    ed.querySelector('[data-f=tags]').value=quoteTags(x).join(', ')};
   d.querySelector('[data-a=keep]').onclick=()=>{const ta=ed.querySelector('[data-f=text]');
    const sel=ta.value.slice(ta.selectionStart,ta.selectionEnd).trim();
@@ -483,14 +618,16 @@ function renderQuotes(fromSync){
   d.querySelector('[data-a=cancel]').onclick=()=>{ed.hidden=true};
   d.querySelector('[data-a=save]').onclick=()=>saveQuoteEdit(x,
    ed.querySelector('[data-f=text]').value,
-   ed.querySelector('[data-f=commentary]').value,
    ed.querySelector('[data-f=tags]').value);
   $('quoteList').appendChild(d)}
 }
 document.querySelectorAll('#journalKind button').forEach(b=>b.onclick=()=>{journalKind=b.dataset.kind;document.querySelectorAll('#journalKind button').forEach(x=>x.classList.toggle('on',x===b));renderQuotes(true)});
 $('dqAdd').onclick=()=>{const text=$('dqText').value.trim();if(!text){$('quotesStatus').textContent='Write a question first.';return}
  const tags=[...new Set(['Discussion Question',...$('dqTags').value.split(',').map(t=>t.trim()).filter(Boolean)])].slice(0,12);
- const now=new Date().toISOString();const q={id:'dq'+Date.now().toString(36)+Math.random().toString(36).slice(2,7),text,title:$('dqTitle').value.trim(),author:'',chapter:'',url:'',source:'discussion',at:now,pct:null,wpm:null,seconds:null,bookId:'',commentary:$('dqCommentary').value.trim(),tags,updatedAt:now};
+ const now=new Date().toISOString();const note=$('dqCommentary').value.trim();
+ // Initial notes/answer becomes the first timestamped comment.
+ const comments=note?[{id:newCommentId(Date.now()),text:note,at:now,updatedAt:now}]:[];
+ const q={id:'dq'+Date.now().toString(36)+Math.random().toString(36).slice(2,7),text,title:$('dqTitle').value.trim(),author:'',chapter:'',url:'',source:'discussion',at:now,pct:null,wpm:null,seconds:null,bookId:'',comments,commentsDeleted:[],commentary:deriveCommentary(comments),tags,updatedAt:now};
  const list=getQuotes();list.unshift(q);store.set('quotes',list);syncQuotes();journalKind='questions';document.querySelectorAll('#journalKind button').forEach(x=>x.classList.toggle('on',x.dataset.kind==='questions'));$('dqText').value='';$('dqCommentary').value='';renderQuotes(true);$('quotesStatus').textContent='Discussion question added ✓ (syncs to extension)'};
 $('quoteSearch').oninput=()=>renderQuotes(true);
 $('quoteTitleFilter').onchange=()=>renderQuotes(true);
@@ -555,7 +692,7 @@ $('fileInput').onchange=async e=>{const f=e.target.files[0];if(f)addLocal(f.name
 $('saveToken').onclick=async()=>{store.set('token',$('tokenInput').value.trim());show('libraryView');await syncLibrary()};
 $('clearToken').onclick=()=>{store.set('token','');$('tokenInput').value='';remoteBooks=[];queued=[];storedTexts=[];remotePositions={};renderLibrary()};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();savePos()}else syncLibrary()});
-(async()=>{for(const id of['appVersion','versionLine']){const e=$(id);if(e)e.textContent='Speed Reader '+APP_VERSION}localBooks=await dbAll();renderLibrary();syncLibrary();
+(async()=>{for(const id of['appVersion','versionLine']){const e=$(id);if(e)e.textContent='Speed Reader '+APP_VERSION}getQuotes();localBooks=await dbAll();renderLibrary();syncLibrary();
  if('serviceWorker'in navigator){
   let refreshing=false;
   navigator.serviceWorker.addEventListener('controllerchange',()=>{

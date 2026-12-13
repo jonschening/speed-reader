@@ -47,14 +47,14 @@ This is the fallback only: the own-voice clone will be generated on
 the desktop and synced privately as audio — no voice data in this repo.
 
 Journal (v13, 2026-12-13): quotes grouped by saved date; filter by
-text/title/tag/commentary; jump-to-date; per-quote Edit (trim incl.
-keep-selection, commentary, tags) syncing via relay last-writer-wins with the
-Chrome extension journal. Exports include commentary/tags.
+text/title/tag/comments; jump-to-date; per-quote Edit (trim incl.
+keep-selection, tags) syncing via relay last-writer-wins with the
+Chrome extension journal. Exports include comments/tags.
 
 Discussion questions (v14, 2026-12-13): journal entries tagged
 “Discussion Question” (created in the extension workspace, imported there,
 or added here) get an All/Quotes/Discussion filter and a ❓ label;
-commentary holds notes/answers. Same relay sync, no schema change.
+notes/answers are comments (v16). Same relay sync.
 
 Sentence clips (v15, 2026-12-13): Clip 10s/30s rounds both ends out to
 the nearest sentence boundaries — start back to its sentence's start,
@@ -63,3 +63,19 @@ to finish that sentence). Abbreviations/initials/decimals (Dr., e.g.,
 U.S., J., 3.5) don't count as sentence ends; paragraph starts and
 chapter changes are boundaries a clip never expands across; expansion
 caps at 60 tokens per side (cap hit keeps the original boundary).
+
+Comments (v16, 2026-12-13): journal comments are separate timestamped
+records, not one appended commentary blob. Each entry shows its comments
+individually (oldest first, with date/time and edited time when changed),
+each with its own Edit/Delete, plus an Add comment box per entry that is
+separate from the entry Edit form (text/tags only). Schema, shared with
+the extension and relay: `comments: [{id,text,at,updatedAt}]` sorted by
+`at` ascending, `commentsDeleted: [{id,deletedAt}]` tombstones, and
+`commentary` derived as the comment texts joined by blank lines (capped
+at 5000 chars) for older clients. Legacy entries with only `commentary`
+migrate deterministically to one comment (`c-legacy-` + stable hash of
+the entry id, timestamped at the later of the entry/updated time) on
+load, local read, and sync return; tombstoned comments never resurrect.
+A discussion question's initial notes become its first comment. Search
+covers comment text; Markdown/text exports and copy/share list each
+comment with its timestamp.
