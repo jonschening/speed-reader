@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v14 (discussion)';
+const APP_VERSION='v15 (sentence clips)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -152,10 +152,39 @@ function restartSpeechIfPlaying(){if(playing&&voiceOn)startSpeech()}
 // Quote clips: walk back from the current token, summing dwell at the
 // current WPM, until the requested window is covered. Works the same
 // playing or paused (paused: the equivalent tokens before/at position).
+// Then round both ends out to the nearest sentence boundaries (v15):
+// start back to its sentence's start, end forward to its sentence's
+// end (past the current position if needed to finish that sentence).
+// Paragraph starts and chapter changes are boundaries too, so a clip
+// never expands across them. Expansion is capped at 60 tokens a side;
+// hitting the cap (pathological no-punctuation text) keeps the
+// original boundary on that side.
+// clip-range-pure-start
+const SENT_ABBR=new Set('dr mr mrs ms mx prof hon rev fr sr jr st mt vs viz cf ca approx appt dept est fig figs vol pp ed al jan feb mar apr jun jul aug sep sept oct nov dec'.split(' '));
+function isSentenceEnd(tok){
+ const w=String((tok&&tok.w)||tok||'').replace(/["'”’)\]}»]+$/,'');
+ if(/[!?]$/.test(w))return true;
+ if(!/\.$/.test(w))return false; // incl. decimals like 3.5
+ const core=w.replace(/^[^A-Za-zÀ-ÿ]+/,'');
+ if(/^[A-ZÀ-Þ]\.$/.test(core))return false; // initial: J.
+ if(/^([A-Za-z]\.){2,}$/.test(core))return false; // U.S. e.g. i.e. a.m.
+ if(/^[A-Za-z]+\.[A-Za-z]\.$/.test(core))return false; // Ph.D. Ed.D.
+ return !SENT_ABBR.has(core.slice(0,-1).toLowerCase());
+}
+function clipStartBoundary(toks,i){return i<=0||!!toks[i].paraStart||toks[i].chapter!==toks[i-1].chapter||isSentenceEnd(toks[i-1])}
+function clipEndBoundary(toks,i){return i>=toks.length-1||isSentenceEnd(toks[i])||!!toks[i+1].paraStart||toks[i+1].chapter!==toks[i].chapter}
+function roundClipToSentences(toks,start,end){
+ let s=start;while(!clipStartBoundary(toks,s)&&start-s<60)s--;
+ if(!clipStartBoundary(toks,s))s=start;
+ let e=end;while(!clipEndBoundary(toks,e)&&e-end<60)e++;
+ if(!clipEndBoundary(toks,e))e=end;
+ return{start:s,end:e};
+}
 function clipRange(toks,endIdx,seconds,wpm){
  if(!toks.length)return{start:0,end:-1,text:''};
- const end=Math.max(0,Math.min(endIdx,toks.length-1));let start=end,acc=0;
+ let end=Math.max(0,Math.min(endIdx,toks.length-1));let start=end,acc=0;
  while(start>0&&acc<seconds*1000){acc+=dwellMs(toks[start],wpm,false);if(acc>=seconds*1000)break;start--}
+ ({start,end}=roundClipToSentences(toks,start,end));
  let text='';
  for(let i=start;i<=end;i++){
   if(i>start)text+=toks[i].paraStart?'\n\n':(toks[i-1].w.endsWith('-')?'':' ');
@@ -163,6 +192,7 @@ function clipRange(toks,endIdx,seconds,wpm){
  }
  return{start,end,text:text.trim()};
 }
+// clip-range-pure-end
 function quoteToMarkdown(q){
  const meta=[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',q.url||'',new Date(q.at).toLocaleString(),q.pct!=null?q.pct+'%':'',q.wpm?q.wpm+' wpm':'',q.seconds?'clip '+q.seconds+'s':''].filter(Boolean).join(' · ');
  return q.text.split(/\n\n+/).map(p=>'> '+p).join('\n>\n')+(q.commentary?'\n\n'+q.commentary:'')+'\n\n— '+meta+((q.tags&&q.tags.length)?' · '+q.tags.map(t=>'#'+t).join(' '):'');

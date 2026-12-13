@@ -55,3 +55,11 @@ Discussion questions (v14, 2026-12-13): journal entries tagged
 “Discussion Question” (created in the extension workspace, imported there,
 or added here) get an All/Quotes/Discussion filter and a ❓ label;
 commentary holds notes/answers. Same relay sync, no schema change.
+
+Sentence clips (v15, 2026-12-13): Clip 10s/30s rounds both ends out to
+the nearest sentence boundaries — start back to its sentence's start,
+end forward to its sentence's end (past the current position if needed
+to finish that sentence). Abbreviations/initials/decimals (Dr., e.g.,
+U.S., J., 3.5) don't count as sentence ends; paragraph starts and
+chapter changes are boundaries a clip never expands across; expansion
+caps at 60 tokens per side (cap hit keeps the original boundary).
