@@ -55,7 +55,7 @@ function clipRange(toks,endIdx,seconds,wpm){
  return{start,end,text:text.trim()};
 }
 function quoteToMarkdown(q){
- const meta=[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',new Date(q.at).toLocaleString(),q.pct!=null?q.pct+'%':'',q.wpm?q.wpm+' wpm':'',q.seconds?'clip '+q.seconds+'s':''].filter(Boolean).join(' · ');
+ const meta=[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',q.url||'',new Date(q.at).toLocaleString(),q.pct!=null?q.pct+'%':'',q.wpm?q.wpm+' wpm':'',q.seconds?'clip '+q.seconds+'s':''].filter(Boolean).join(' · ');
  return q.text.split(/\n\n+/).map(p=>'> '+p).join('\n>\n')+'\n\n— '+meta;
 }
 function quotesToMarkdown(list){return '# Speed Reader Quotes\n\n'+list.map(quoteToMarkdown).join('\n\n---\n\n')+'\n'}
@@ -201,8 +201,21 @@ function syncPlayUI(){document.body.classList.toggle('playing',playing);const b=
 function play(){if(playing||!tokens.length)return;playing=true;resumeBeat=true;readStart=performance.now();nextAt=0;$('chapterList').hidden=true;syncPlayUI();schedule()}
 function pause(){if(!playing){syncPlayUI();return}playing=false;clearTimeout(timer);if(readStart)readAccum+=performance.now()-readStart;readStart=null;syncPlayUI();savePos();renderWord()}
 $('playBtn').onclick=()=>playing?pause():play();
-// Quotes journal (localStorage; export/share for safekeeping)
+// Quotes journal: localStorage + relay sync (unified with web extension
+// highlights and hardware reader clips). Merge by id; deletions tombstoned.
 const getQuotes=()=>store.get('quotes',[]);
+let quotesSyncing=false;
+async function syncQuotes(){
+ if(quotesSyncing||!store.get('token',''))return;quotesSyncing=true;
+ try{
+  const deleted=store.get('quotesDeleted',[]);
+  const r=await relayPost({action:'syncQuotes',quotes:getQuotes(),deleted});
+  if(Array.isArray(r.quotes))store.set('quotes',r.quotes);
+  if(Array.isArray(r.deleted))store.set('quotesDeleted',r.deleted);
+  if(!$('quotesView').hidden)renderQuotes(true);
+ }catch(e){/* offline: local journal still works */}
+ quotesSyncing=false;
+}
 function clipQuote(seconds){
  if(!cur||!tokens.length)return;
  const c=clipRange(tokens,idx,seconds,wpm);if(!c.text)return;
@@ -211,7 +224,7 @@ function clipQuote(seconds){
   chapter:t&&t.chapter>=0&&chapters[t.chapter]?chapters[t.chapter].title:'',
   at:new Date().toISOString(),pct:tokens.length?Math.round(100*idx/tokens.length):0,
   wpm,seconds,bookId:cur.id,idx};
- const list=getQuotes();list.unshift(q);store.set('quotes',list);
+ const list=getQuotes();list.unshift(q);store.set('quotes',list);syncQuotes();
  $('clipStatus').textContent=`Saved ${seconds}s clip (${c.end-c.start+1} words) to Quotes ✓`;
  const btn=$(seconds===10?'clip10':'clip30'),label=btn.innerHTML;btn.innerHTML='✓ Saved';
  setTimeout(()=>{$('clipStatus').textContent='';btn.innerHTML=label},1600);
@@ -223,18 +236,19 @@ async function shareText(title,text,copyOnly){
  try{await navigator.clipboard.writeText(text);$('quotesStatus').textContent='Copied to clipboard ✓'}catch(e){$('quotesStatus').textContent='Copy failed — use Export instead'}
 }
 function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
-function renderQuotes(){
+function renderQuotes(fromSync){
+ if(!fromSync)syncQuotes();
  const q=($('quoteSearch').value||'').toLowerCase();
- const list=getQuotes().filter(x=>!q||(x.text+' '+x.title+' '+(x.author||'')+' '+(x.chapter||'')).toLowerCase().includes(q));
+ const list=getQuotes().filter(x=>!q||(x.text+' '+x.title+' '+(x.author||'')+' '+(x.chapter||'')+' '+(x.url||'')).toLowerCase().includes(q));
  $('quotesStatus').textContent=getQuotes().length?`${list.length} of ${getQuotes().length} quotes`:'No quotes yet — clip while reading.';
  $('quoteList').innerHTML='';
  for(const x of list){const d=document.createElement('div');d.className='book quote';
   d.innerHTML='<blockquote></blockquote><div class="muted"></div><div class="row"><button data-a="copy">Copy</button><button data-a="share">Share</button><button data-a="del">Delete</button></div>';
   d.querySelector('blockquote').textContent=x.text;
-  d.querySelector('.muted').textContent=[x.title,x.author&&x.author!=='Unknown'?x.author:'',x.chapter||'',new Date(x.at).toLocaleString(),x.pct!=null?x.pct+'%':'',x.wpm?x.wpm+' wpm':''].filter(Boolean).join(' · ');
+  d.querySelector('.muted').textContent=[x.title,x.author&&x.author!=='Unknown'?x.author:'',x.chapter||'',x.url||'',new Date(x.at).toLocaleString(),x.pct!=null?x.pct+'%':'',x.wpm?x.wpm+' wpm':''].filter(Boolean).join(' · ');
   d.querySelector('[data-a=copy]').onclick=()=>shareText(x.title,quoteToMarkdown(x),true);
   d.querySelector('[data-a=share]').onclick=()=>shareText(x.title,quoteToMarkdown(x));
-  d.querySelector('[data-a=del]').onclick=()=>{if(confirm('Delete this quote?')){store.set('quotes',getQuotes().filter(y=>y.id!==x.id));renderQuotes()}};
+  d.querySelector('[data-a=del]').onclick=()=>{if(confirm('Delete this quote?')){store.set('quotes',getQuotes().filter(y=>y.id!==x.id));const del=store.get('quotesDeleted',[]);del.push({id:x.id});store.set('quotesDeleted',del);syncQuotes();renderQuotes(true)}};
   $('quoteList').appendChild(d)}
 }
 $('quoteSearch').oninput=renderQuotes;
