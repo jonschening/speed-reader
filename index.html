@@ -5,7 +5,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Speed Reader">
 <link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><link rel="icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=11"></head><body>
+<link rel="stylesheet" href="style.css?v=12"></head><body>
 <header><h1>Speed Reader</h1><div><button id="themeBtn" aria-label="Theme">◐</button><button id="quotesBtn">Quotes</button><button id="settingsBtn">Settings</button></div></header>
 <main>
 <section id="libraryView">
@@ -24,9 +24,11 @@
  <div class="progress chrome"><div id="bar"></div></div><p id="meta" class="muted center chrome"></p>
  <div class="row center chrome"><button id="slower">−25</button><strong id="wpmLabel"></strong><button id="faster">+25</button></div>
  <input id="wpm" class="chrome" type="range" min="100" max="1000" step="25" value="350">
+ <div class="row center chrome" id="listenRow"><button id="listenBtn" aria-pressed="false">🔊 Listen: off</button><label class="voiceRateLabel">Voice speed <select id="voiceRate" aria-label="Voice speed"><option value="0.75">0.75×</option><option value="0.9">0.9×</option><option value="1" selected>1×</option><option value="1.15">1.15×</option><option value="1.3">1.3×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option></select></label></div>
+ <p id="voiceStatus" class="muted center chrome" aria-live="polite"></p>
  <div class="clipRow"><button id="clip10">✂ Clip<br>last 10s</button><button id="clip30">✂ Clip<br>last 30s</button><button id="playBtn" class="primary" aria-label="Play">▶</button></div>
  <p id="clipStatus" class="muted center" aria-live="polite"></p>
- <p class="muted center chrome">Tap edges: −/+25 wpm · Tap center: pause · Swipe → back 10s, again 30s · Swipe ← forward 60s</p>
+ <p class="muted center chrome">Tap edges: −/+25 wpm · Tap center: pause · Swipe → back 10s, again 30s · Swipe ← forward 60s · Listen reads aloud in a system voice while RSVP follows</p>
  <div id="chapterList" hidden></div>
 </section>
 <section id="quotesView" hidden><div class="row spread"><button id="quotesBack">‹ Back</button><h2>Quotes journal</h2><span></span></div>
@@ -38,5 +40,9 @@
  <input id="tokenInput" type="password" autocomplete="off" placeholder="Paste relay token">
  <div class="row"><button id="saveToken" class="primary">Save &amp; sync library</button><button id="clearToken">Clear</button></div>
  <p class="muted">Get it from the Chrome extension's “Copy phone search link” / token copy button. Library sync lists hardware-reader books. Texts queued via the extension are retained in the relay and downloadable here; books already only on the reader need a one-time re-queue (or paste/upload here, which also pushes the text to the relay). Reading positions sync through the relay, last-writer-wins. “Open on reader” on a library book queues it for the hardware reader and confirms inline on that book — this replaces the separate Apps Script library page.</p>
- <p class="muted" id="versionLine">Speed Reader v11 (open on reader)</p><button id="settingsBack">‹ Back</button></section>
-<footer class="muted center" id="appVersion">Speed Reader v11 (open on reader)</footer></main><script src="app.js?v=11"></script></body></html>
+ <h2>Listen voice</h2>
+ <p class="muted">System voice from this phone (Web Speech) — not your cloned voice, which will stay private on the desktop and sync as audio later. Pick a voice, then use 🔊 Listen in the reader.</p>
+ <select id="voiceSelect" aria-label="Listen voice"></select>
+ <div class="row"><button id="testVoice">▶ Test voice</button></div>
+ <p class="muted" id="versionLine">Speed Reader v12 (listen)</p><button id="settingsBack">‹ Back</button></section>
+<footer class="muted center" id="appVersion">Speed Reader v12 (listen)</footer></main><script src="app.js?v=12"></script></body></html>

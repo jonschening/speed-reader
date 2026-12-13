@@ -35,3 +35,13 @@ relay `command/open` for the reader's next queue check and shows
 Sending/Sent/Failed inline on that exact book row — no scrolling to a
 status line at the top. The Apps Script relay remains the backend; only
 its standalone library page is retired.
+
+Listen (v12, 2026-12-13): 🔊 Listen toggle in the reader reads aloud
+from the current word in a phone system voice (Web Speech API) while
+the RSVP word follows — sentence-sized chunks, position estimated
+inside each chunk and corrected by boundary events where available.
+Voice speed (0.75–1.75×) is separate from RSVP WPM; voice picker and
+test button live in Settings. Pause/seek/chapter/backgrounding stop
+or restart speech cleanly; silent RSVP is unchanged with Listen off.
+This is the fallback only: the own-voice clone will be generated on
+the desktop and synced privately as audio — no voice data in this repo.

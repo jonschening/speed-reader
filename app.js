@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v11 (open on reader)';
+const APP_VERSION='v12 (listen)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -40,6 +40,115 @@ function dwellMs(tok,wpm,resume){
  if(resume)mult*=2;
  return 60000/wpm*mult;
 }
+// Listen mode (v12): Web Speech system voice reads sentence-sized
+// chunks while RSVP follows. iOS gives no reliable word timestamps, so
+// position inside a chunk is estimated from elapsed time and corrected
+// by boundary events when the browser provides them. Own-voice audio
+// (desktop-generated, privately synced) will replace this fallback;
+// no voice data ever lives in this public repo.
+// speech-chunk-pure-start
+function speechChunkFrom(toks,start){
+ if(!toks.length||start>=toks.length)return{start,end:start-1,text:'',offsets:[]};
+ let end=start,text='',offsets=[];
+ while(end<toks.length){
+  const t=toks[end];
+  const sep=end===start?'':(t.paraStart?' ':toks[end-1].w.endsWith('-')?'':' ');
+  if(end>start&&(text.length+sep.length+t.w.length>220||end-start>=42))break;
+  offsets.push(text.length+sep.length);text+=sep+t.w;
+  const sentenceEnd=/[.!?]["'”’)]?$/.test(t.w);
+  end++;
+  if(sentenceEnd||t.para)break;
+ }
+ return{start,end:end-1,text:text.trim(),offsets};
+}
+// speech-chunk-pure-end
+let voiceOn=store.get('voiceOn',false),voiceRate=store.get('voiceRate',1),voiceURI=store.get('voiceURI','');
+let speechSession=0,speechTimer=null,speechBoundaryIdx=-1;
+const synth=()=>('speechSynthesis'in window)?window.speechSynthesis:null;
+function pickVoice(){
+ const s=synth();if(!s)return null;
+ const vs=s.getVoices();if(!vs.length)return null;
+ return vs.find(v=>v.voiceURI===voiceURI)||vs.find(v=>v.default&&/^en/i.test(v.lang))||vs.find(v=>/^en[-_]US/i.test(v.lang))||vs.find(v=>/^en/i.test(v.lang))||vs[0];
+}
+function populateVoices(){
+ const sel=$('voiceSelect');if(!sel)return;
+ const s=synth();
+ if(!s){sel.innerHTML='<option>Speech not supported in this browser</option>';sel.disabled=true;$('testVoice').disabled=true;return}
+ const vs=s.getVoices().filter(v=>/^en/i.test(v.lang));
+ const list=vs.length?vs:s.getVoices();
+ sel.innerHTML='';
+ const def=document.createElement('option');def.value='';def.textContent='System default voice';sel.appendChild(def);
+ for(const v of list){const o=document.createElement('option');o.value=v.voiceURI;o.textContent=v.name+' ('+v.lang+')'+(v.localService?'':' · online');sel.appendChild(o)}
+ sel.value=[...sel.options].some(o=>o.value===voiceURI)?voiceURI:'';
+}
+function syncListenUI(){
+ const b=$('listenBtn');if(!b)return;
+ const supported=!!synth();
+ b.disabled=!supported;
+ b.textContent=!supported?'🔊 Listen: unavailable':voiceOn?'🔊 Listen: on':'🔊 Listen: off';
+ b.classList.toggle('on',voiceOn&&supported);
+ b.setAttribute('aria-pressed',String(voiceOn&&supported));
+ $('voiceRate').value=String(voiceRate);
+ if(!supported)$('voiceStatus').textContent='This browser has no speech synthesis.';
+}
+function stopSpeech(){
+ speechSession++;clearInterval(speechTimer);speechTimer=null;speechBoundaryIdx=-1;
+ const s=synth();if(s)s.cancel();
+}
+function speechAdvanceTo(target){
+ target=Math.max(idx,Math.min(target,tokens.length-1));
+ while(idx<target){idx++;readTimes.push(readAccum+(readStart?performance.now()-readStart:0))}
+ renderWord();if(idx%20===0)savePos();
+}
+function speakChunk(start,session){
+ if(session!==speechSession||!playing||!voiceOn)return;
+ if(start>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();return}
+ idx=start;renderWord();
+ const chunk=speechChunkFrom(tokens,start);
+ if(!chunk.text){speakChunk(start+1,session);return}
+ const u=new SpeechSynthesisUtterance(chunk.text);
+ const v=pickVoice();if(v){u.voice=v;u.lang=v.lang}else u.lang='en-US';
+ u.rate=voiceRate;u.pitch=1;
+ speechBoundaryIdx=-1;
+ const words=chunk.end-chunk.start+1;
+ // ~165 wpm at rate 1 for typical system voices; sentence-final
+ // pause allowance included. Boundary events override when present.
+ const estMs=Math.max(700,words/(165*voiceRate)*60000+300);
+ const t0=performance.now();
+ clearInterval(speechTimer);
+ speechTimer=setInterval(()=>{
+  if(session!==speechSession||!playing){clearInterval(speechTimer);return}
+  const s=synth();if(s&&s.paused&&s.speaking)s.resume(); // iOS stall guard
+  const frac=Math.min(1,(performance.now()-t0)/estMs);
+  const est=chunk.start+Math.floor(frac*words);
+  speechAdvanceTo(Math.max(est,Math.min(speechBoundaryIdx,chunk.end)));
+ },200);
+ u.onboundary=e=>{
+  if(session!==speechSession||e.charIndex==null)return;
+  let k=0;while(k+1<chunk.offsets.length&&chunk.offsets[k+1]<=e.charIndex)k++;
+  speechBoundaryIdx=chunk.start+k;
+ };
+ u.onend=()=>{
+  if(session!==speechSession||!playing)return;
+  clearInterval(speechTimer);
+  if(chunk.end>=tokens.length-1){idx=tokens.length-1;pause();renderWord();savePos();return}
+  idx=chunk.end+1;renderWord();savePos();
+  speakChunk(idx,session);
+ };
+ u.onerror=e=>{
+  if(session!==speechSession||e.error==='interrupted'||e.error==='canceled')return;
+  $('voiceStatus').textContent='Speech stopped ('+(e.error||'error')+'). Tap play to retry, or turn Listen off.';
+  pause();
+ };
+ $('voiceStatus').textContent='Reading aloud'+(v?' · '+v.name:'')+' · '+voiceRate+'×';
+ synth().speak(u);
+}
+function startSpeech(){
+ if(!synth()){$('voiceStatus').textContent='Speech unavailable here — silent RSVP.';schedule();return}
+ stopSpeech();const session=speechSession;
+ speakChunk(idx,session);
+}
+function restartSpeechIfPlaying(){if(playing&&voiceOn)startSpeech()}
 // Quote clips: walk back from the current token, summing dwell at the
 // current WPM, until the requested window is covered. Works the same
 // playing or paused (paused: the equivalent tokens before/at position).
@@ -150,6 +259,7 @@ function renderLibrary(){
 document.querySelectorAll('#sortSeg button').forEach(b=>b.onclick=()=>{sort=b.dataset.sort;store.set('sort',sort);renderLibrary()});
 $('search').oninput=renderLibrary;
 async function openBook(b){
+ if(playing)pause();else stopSpeech();
  let book=b;
  if(b.remote){
   if(!hasStoredText(b)){alert('This book lives on the hardware reader and its text is not in the relay yet. Re-queue it via the extension (queued texts are now retained in the relay), or paste/upload the text here — either way it becomes downloadable and position-synced.');return}
@@ -229,9 +339,26 @@ function schedule(){
 // Minimal reader: while playing only word+focal ticks, clip rail and
 // the play/pause icon show; pausing reveals all chrome/controls.
 function syncPlayUI(){document.body.classList.toggle('playing',playing);const b=$('playBtn');b.textContent=playing?'⏸':'▶';b.setAttribute('aria-label',playing?'Pause':'Play');requestAnimationFrame(()=>layoutWord())}
-function play(){if(playing||!tokens.length)return;playing=true;resumeBeat=true;readStart=performance.now();nextAt=0;$('chapterList').hidden=true;syncPlayUI();schedule()}
-function pause(){if(!playing){syncPlayUI();return}playing=false;clearTimeout(timer);if(readStart)readAccum+=performance.now()-readStart;readStart=null;syncPlayUI();savePos();renderWord()}
+function play(){if(playing||!tokens.length)return;playing=true;resumeBeat=true;readStart=performance.now();nextAt=0;$('chapterList').hidden=true;syncPlayUI();if(voiceOn)startSpeech();else schedule()}
+function pause(){stopSpeech();if(!playing){syncPlayUI();return}playing=false;clearTimeout(timer);if(readStart)readAccum+=performance.now()-readStart;readStart=null;syncPlayUI();savePos();renderWord()}
 $('playBtn').onclick=()=>playing?pause():play();
+$('listenBtn').onclick=()=>{
+ voiceOn=!voiceOn;store.set('voiceOn',voiceOn);syncListenUI();
+ if(!playing){$('voiceStatus').textContent=voiceOn?'Listen on — tap play and it reads from here.':'';return}
+ if(voiceOn){clearTimeout(timer);startSpeech()}
+ else{stopSpeech();nextAt=0;$('voiceStatus').textContent='';schedule()}
+};
+$('voiceRate').onchange=e=>{voiceRate=+e.target.value;store.set('voiceRate',voiceRate);syncListenUI();restartSpeechIfPlaying()};
+$('voiceSelect').onchange=e=>{voiceURI=e.target.value;store.set('voiceURI',voiceURI);restartSpeechIfPlaying()};
+$('testVoice').onclick=()=>{
+ const s=synth();if(!s)return;
+ if(playing)pause();else stopSpeech();
+ const u=new SpeechSynthesisUtterance('This is the listen voice. It reads from wherever you left off, and the word on screen follows along.');
+ const v=pickVoice();if(v){u.voice=v;u.lang=v.lang}
+ u.rate=voiceRate;s.speak(u);
+};
+if(synth()){populateVoices();synth().onvoiceschanged=populateVoices}
+syncListenUI();
 // Quotes journal: localStorage + relay sync (unified with web extension
 // highlights and hardware reader clips). Merge by id; deletions tombstoned.
 const getQuotes=()=>store.get('quotes',[]);
@@ -289,7 +416,7 @@ $('shareQuotes').onclick=()=>shareText('Speed Reader Quotes',quotesToMarkdown(ge
 $('copyQuotes').onclick=async()=>{try{await navigator.clipboard.writeText(quotesToMarkdown(getQuotes()));$('quotesStatus').textContent='All quotes copied ✓'}catch(e){$('quotesStatus').textContent='Copy failed — use Export'}};
 function setWpm(v){wpm=Math.min(1000,Math.max(100,v));store.set('wpm',wpm);readTimes=[];readAccum=playing?0:readAccum;if(playing)readStart=performance.now();renderWord()}
 $('wpm').oninput=e=>setWpm(+e.target.value);$('slower').onclick=()=>setWpm(wpm-25);$('faster').onclick=()=>setWpm(wpm+25);
-function seekSeconds(sec){const words=Math.round(sec*wpm/60);idx=Math.min(tokens.length-1,Math.max(0,idx+words));nextAt=0;renderWord();savePos()}
+function seekSeconds(sec){const words=Math.round(sec*(voiceOn?165*voiceRate:wpm)/60);idx=Math.min(tokens.length-1,Math.max(0,idx+words));nextAt=0;renderWord();savePos();restartSpeechIfPlaying()}
 // gestures: swipe seek; while playing, tap left/right edge of stage
 // -25/+25 WPM (outer 28% each side), tap center pauses. Paused: tap resumes.
 let tx=0,ty=0,tt=0,wpmToastTimer=null;
@@ -302,7 +429,16 @@ function showWpmToast(delta,before){
 function stageTap(clientX){
  if(!playing){play();return}
  const r=$('stage').getBoundingClientRect(),rel=r.width?(clientX-r.left)/r.width:.5;
- if(rel<.28||rel>.72){const delta=rel<.28?-25:25,before=wpm;setWpm(wpm+delta);showWpmToast(delta,before)}
+ if(rel<.28||rel>.72){
+  if(voiceOn){ // tap edges step voice speed while listening
+   const rates=[0.75,0.9,1,1.15,1.3,1.5,1.75];
+   let i=rates.indexOf(voiceRate);if(i<0)i=2;
+   i=Math.max(0,Math.min(rates.length-1,i+(rel<.28?-1:1)));
+   voiceRate=rates[i];store.set('voiceRate',voiceRate);syncListenUI();restartSpeechIfPlaying();
+   const t=$('wpmToast');t.textContent='🔊 '+voiceRate+'×';t.classList.add('show');
+   clearTimeout(wpmToastTimer);wpmToastTimer=setTimeout(()=>t.classList.remove('show'),900);
+  }else{const delta=rel<.28?-25:25,before=wpm;setWpm(wpm+delta);showWpmToast(delta,before)}
+ }
  else pause();
 }
 $('stage').addEventListener('touchstart',e=>{tx=e.touches[0].clientX;ty=e.touches[0].clientY;tt=Date.now()},{passive:true});
@@ -333,8 +469,8 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();sa
  if('serviceWorker'in navigator){
   let refreshing=false;
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
-    if(refreshing||sessionStorage.getItem('sr.swReloaded')==='9')return;
-    refreshing=true;sessionStorage.setItem('sr.swReloaded','9');location.reload();
+    if(refreshing||sessionStorage.getItem('sr.swReloaded')===APP_VERSION)return;
+    refreshing=true;sessionStorage.setItem('sr.swReloaded',APP_VERSION);location.reload();
   });
   navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(reg=>{
     reg.update().catch(()=>{});

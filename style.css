@@ -118,3 +118,14 @@ body.playing #stage{flex:1 1 auto;height:auto;min-height:118px}
 body.dark .deviceStatus.sent{color:#57d99a}
 .deviceStatus.error{color:#c0392b;font-weight:700}
 body.dark .deviceStatus.error{color:#ff8a7a}
+
+/* v12 listen: system-voice (Web Speech) fallback, RSVP follows speech */
+select{font:inherit;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--card);color:var(--fg);max-width:100%}
+#voiceSelect{width:100%;margin:6px 0}
+#listenBtn.on{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700}
+.voiceRateLabel{display:flex;align-items:center;gap:8px}
+#voiceStatus{margin:2px 0;min-height:1.2em}
+@media (orientation:landscape) and (max-height:600px){
+ #listenRow{margin:2px 0}#listenRow button,#listenRow select{padding:6px 10px}
+ #voiceStatus{display:none}
+}
