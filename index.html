@@ -5,7 +5,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Speed Reader">
 <link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><link rel="icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=13"></head><body>
+<link rel="stylesheet" href="style.css?v=14"></head><body>
 <header><h1>Speed Reader</h1><div><button id="themeBtn" aria-label="Theme">◐</button><button id="quotesBtn">Quotes</button><button id="settingsBtn">Settings</button></div></header>
 <main>
 <section id="libraryView">
@@ -31,8 +31,10 @@
  <p class="muted center chrome">Tap edges: −/+25 wpm · Tap center: pause · Swipe → back 10s, again 30s · Swipe ← forward 60s · Listen reads aloud in a system voice while RSVP follows</p>
  <div id="chapterList" hidden></div>
 </section>
-<section id="quotesView" hidden><div class="row spread"><button id="quotesBack">‹ Back</button><h2>Quotes journal</h2><span></span></div>
- <input id="quoteSearch" type="search" placeholder="Search quotes, titles, tags, commentary">
+<section id="quotesView" hidden><div class="row spread"><button id="quotesBack">‹ Back</button><h2>Journal</h2><span></span></div>
+ <div class="row seg" id="journalKind"><button data-kind="all" class="on">All</button><button data-kind="quotes">Quotes</button><button data-kind="questions">Discussion</button></div>
+ <input id="quoteSearch" type="search" placeholder="Search quotes, questions, titles, tags, commentary">
+ <details><summary>Add discussion question</summary><textarea id="dqText" rows="3" placeholder="Question"></textarea><input id="dqTitle" placeholder="Book / topic"><input id="dqTags" placeholder="Tags, comma-separated"><textarea id="dqCommentary" rows="2" placeholder="Notes / answer (optional)"></textarea><button id="dqAdd" class="primary">Add question</button></details>
  <div class="row"><select id="quoteTitleFilter" aria-label="Filter by title"><option value="">All titles</option></select><select id="quoteTagFilter" aria-label="Filter by tag"><option value="">All tags</option></select></div>
  <div class="row"><input id="quoteDate" type="date" aria-label="Jump to date"><button id="quoteJump">Jump to date</button></div>
  <div class="row"><button id="exportMd" class="primary">Export .md</button><button id="exportTxt">Export .txt</button><button id="shareQuotes">Share</button><button id="copyQuotes">Copy all</button></div>
@@ -46,5 +48,5 @@
  <p class="muted">System voice from this phone (Web Speech) — not your cloned voice, which will stay private on the desktop and sync as audio later. Pick a voice, then use 🔊 Listen in the reader.</p>
  <select id="voiceSelect" aria-label="Listen voice"></select>
  <div class="row"><button id="testVoice">▶ Test voice</button></div>
- <p class="muted" id="versionLine">Speed Reader v13 (journal)</p><button id="settingsBack">‹ Back</button></section>
-<footer class="muted center" id="appVersion">Speed Reader v13 (journal)</footer></main><script src="app.js?v=13"></script></body></html>
+ <p class="muted" id="versionLine">Speed Reader v14 (discussion)</p><button id="settingsBack">‹ Back</button></section>
+<footer class="muted center" id="appVersion">Speed Reader v14 (discussion)</footer></main><script src="app.js?v=14"></script></body></html>

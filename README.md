@@ -50,3 +50,8 @@ Journal (v13, 2026-12-13): quotes grouped by saved date; filter by
 text/title/tag/commentary; jump-to-date; per-quote Edit (trim incl.
 keep-selection, commentary, tags) syncing via relay last-writer-wins with the
 Chrome extension journal. Exports include commentary/tags.
+
+Discussion questions (v14, 2026-12-13): journal entries tagged
+“Discussion Question” (created in the extension workspace, imported there,
+or added here) get an All/Quotes/Discussion filter and a ❓ label;
+commentary holds notes/answers. Same relay sync, no schema change.
