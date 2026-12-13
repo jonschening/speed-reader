@@ -45,3 +45,8 @@ test button live in Settings. Pause/seek/chapter/backgrounding stop
 or restart speech cleanly; silent RSVP is unchanged with Listen off.
 This is the fallback only: the own-voice clone will be generated on
 the desktop and synced privately as audio — no voice data in this repo.
+
+Journal (v13, 2026-12-13): quotes grouped by saved date; filter by
+text/title/tag/commentary; jump-to-date; per-quote Edit (trim incl.
+keep-selection, commentary, tags) syncing via relay last-writer-wins with the
+Chrome extension journal. Exports include commentary/tags.

@@ -129,3 +129,9 @@ select{font:inherit;padding:10px;border:1px solid var(--border);border-radius:10
  #listenRow{margin:2px 0}#listenRow button,#listenRow select{padding:6px 10px}
  #voiceStatus{display:none}
 }
+
+/* v13 journal */
+.qdate{position:sticky;top:0;background:var(--bg);padding:8px 0 4px;margin:14px 0 4px;z-index:1}
+.qcommentary{border-left:3px solid var(--accent,#2b958c);padding-left:10px;margin:0 0 8px;white-space:pre-wrap}
+.qedit textarea,.qedit input{width:100%}
+#quotesView select,#quotesView input[type=date]{flex:1;font:inherit;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--fg);min-width:0}

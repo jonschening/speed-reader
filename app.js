@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v12 (listen)';
+const APP_VERSION='v13 (journal)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -165,7 +165,7 @@ function clipRange(toks,endIdx,seconds,wpm){
 }
 function quoteToMarkdown(q){
  const meta=[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',q.url||'',new Date(q.at).toLocaleString(),q.pct!=null?q.pct+'%':'',q.wpm?q.wpm+' wpm':'',q.seconds?'clip '+q.seconds+'s':''].filter(Boolean).join(' · ');
- return q.text.split(/\n\n+/).map(p=>'> '+p).join('\n>\n')+'\n\n— '+meta;
+ return q.text.split(/\n\n+/).map(p=>'> '+p).join('\n>\n')+(q.commentary?'\n\n'+q.commentary:'')+'\n\n— '+meta+((q.tags&&q.tags.length)?' · '+q.tags.map(t=>'#'+t).join(' '):'');
 }
 function quotesToMarkdown(list){return '# Speed Reader Quotes\n\n'+list.map(quoteToMarkdown).join('\n\n---\n\n')+'\n'}
 function quotesToText(list){return list.map(q=>'"'+q.text+'"\n— '+[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',new Date(q.at).toLocaleString()].filter(Boolean).join(', ')).join('\n\n')+'\n'}
@@ -381,7 +381,7 @@ function clipQuote(seconds){
  const q={id:'q'+Date.now(),text:c.text,title:cur.title,author:authorOf(cur),
   chapter:t&&t.chapter>=0&&chapters[t.chapter]?chapters[t.chapter].title:'',
   at:new Date().toISOString(),pct:tokens.length?Math.round(100*idx/tokens.length):0,
-  wpm,seconds,bookId:cur.id,idx};
+  wpm,seconds,bookId:cur.id,idx,commentary:'',tags:[],updatedAt:new Date().toISOString()};
  const list=getQuotes();list.unshift(q);store.set('quotes',list);syncQuotes();
  $('clipStatus').textContent=`Saved ${seconds}s clip (${c.end-c.start+1} words) to Quotes ✓`;
  const btn=$(seconds===10?'clip10':'clip30'),label=btn.innerHTML;btn.innerHTML='✓ Saved';
@@ -394,22 +394,75 @@ async function shareText(title,text,copyOnly){
  try{await navigator.clipboard.writeText(text);$('quotesStatus').textContent='Copied to clipboard ✓'}catch(e){$('quotesStatus').textContent='Copy failed — use Export instead'}
 }
 function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+function quoteTags(q){return Array.isArray(q.tags)?q.tags:[]}
+function fillQuoteFilters(){
+ const all=getQuotes();
+ const fill=(id,vals,label)=>{const sel=$(id);if(!sel)return;const cur=sel.value;
+  sel.innerHTML='';const o=document.createElement('option');o.value='';o.textContent=label;sel.appendChild(o);
+  for(const v of vals){const op=document.createElement('option');op.value=v;op.textContent=v;sel.appendChild(op)}
+  sel.value=vals.includes(cur)?cur:''};
+ fill('quoteTitleFilter',[...new Set(all.map(x=>x.title).filter(Boolean))].sort(),'All titles');
+ fill('quoteTagFilter',[...new Set(all.flatMap(quoteTags))].sort(),'All tags');
+}
+function filteredQuotes(){
+ const q=($('quoteSearch').value||'').toLowerCase();
+ const title=$('quoteTitleFilter')?$('quoteTitleFilter').value:'';
+ const tag=$('quoteTagFilter')?$('quoteTagFilter').value:'';
+ return getQuotes().slice().sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))
+  .filter(x=>(!title||x.title===title)&&(!tag||quoteTags(x).includes(tag))&&
+   (!q||(x.text+' '+x.title+' '+(x.author||'')+' '+(x.chapter||'')+' '+(x.url||'')+' '+(x.commentary||'')+' '+quoteTags(x).join(' ')).toLowerCase().includes(q)));
+}
+function saveQuoteEdit(x,text,commentary,tagsRaw){
+ const clean=text.trim();if(!clean){$('quotesStatus').textContent='Quote text cannot be empty.';return false}
+ const edited={...x,text:clean,commentary:commentary.trim(),
+  tags:[...new Set(tagsRaw.split(',').map(t=>t.trim()).filter(Boolean))].slice(0,12),
+  updatedAt:new Date().toISOString()};
+ store.set('quotes',getQuotes().map(y=>y.id===x.id?edited:y));
+ syncQuotes();renderQuotes(true);
+ $('quotesStatus').textContent='Quote updated ✓ (syncs to extension)';
+ return true;
+}
 function renderQuotes(fromSync){
  if(!fromSync)syncQuotes();
- const q=($('quoteSearch').value||'').toLowerCase();
- const list=getQuotes().filter(x=>!q||(x.text+' '+x.title+' '+(x.author||'')+' '+(x.chapter||'')+' '+(x.url||'')).toLowerCase().includes(q));
+ fillQuoteFilters();
+ const list=filteredQuotes();
  $('quotesStatus').textContent=getQuotes().length?`${list.length} of ${getQuotes().length} quotes`:'No quotes yet — clip while reading.';
  $('quoteList').innerHTML='';
- for(const x of list){const d=document.createElement('div');d.className='book quote';
-  d.innerHTML='<blockquote></blockquote><div class="muted"></div><div class="row"><button data-a="copy">Copy</button><button data-a="share">Share</button><button data-a="del">Delete</button></div>';
+ let lastDate='';
+ for(const x of list){
+  const date=String(x.at||'').slice(0,10)||'Unknown date';
+  if(date!==lastDate){lastDate=date;const h=document.createElement('h3');h.className='qdate';h.dataset.date=date;h.textContent=date;$('quoteList').appendChild(h)}
+  const d=document.createElement('div');d.className='book quote';d.dataset.date=date;d.style.cursor='default';
+  d.innerHTML='<blockquote></blockquote><div class="qcommentary" hidden></div><div class="muted"></div><div class="row"><button data-a="edit">Edit</button><button data-a="copy">Copy</button><button data-a="share">Share</button><button data-a="del">Delete</button></div><div class="qedit" hidden><textarea data-f="text" rows="5" aria-label="Quote text (trim/edit)"></textarea><button data-a="keep">Keep selection (trim)</button><textarea data-f="commentary" rows="2" placeholder="Your commentary (optional)" aria-label="Commentary"></textarea><input data-f="tags" placeholder="Tags, comma-separated" aria-label="Tags"><div class="row"><button data-a="save" class="primary">Save edit</button><button data-a="cancel">Cancel</button></div></div>';
   d.querySelector('blockquote').textContent=x.text;
-  d.querySelector('.muted').textContent=[x.title,x.author&&x.author!=='Unknown'?x.author:'',x.chapter||'',x.url||'',new Date(x.at).toLocaleString(),x.pct!=null?x.pct+'%':'',x.wpm?x.wpm+' wpm':''].filter(Boolean).join(' · ');
+  const com=d.querySelector('.qcommentary');if(x.commentary){com.hidden=false;com.textContent=x.commentary}
+  d.querySelector('.muted').textContent=[x.title,x.author&&x.author!=='Unknown'?x.author:'',x.chapter||'',x.url||'',new Date(x.at).toLocaleString(),x.pct!=null?x.pct+'%':'',x.wpm?x.wpm+' wpm':'',quoteTags(x).map(t=>'#'+t).join(' ')].filter(Boolean).join(' · ');
   d.querySelector('[data-a=copy]').onclick=()=>shareText(x.title,quoteToMarkdown(x),true);
   d.querySelector('[data-a=share]').onclick=()=>shareText(x.title,quoteToMarkdown(x));
   d.querySelector('[data-a=del]').onclick=()=>{if(confirm('Delete this quote?')){store.set('quotes',getQuotes().filter(y=>y.id!==x.id));const del=store.get('quotesDeleted',[]);del.push({id:x.id});store.set('quotesDeleted',del);syncQuotes();renderQuotes(true)}};
+  const ed=d.querySelector('.qedit');
+  d.querySelector('[data-a=edit]').onclick=()=>{ed.hidden=!ed.hidden;
+   ed.querySelector('[data-f=text]').value=x.text;
+   ed.querySelector('[data-f=commentary]').value=x.commentary||'';
+   ed.querySelector('[data-f=tags]').value=quoteTags(x).join(', ')};
+  d.querySelector('[data-a=keep]').onclick=()=>{const ta=ed.querySelector('[data-f=text]');
+   const sel=ta.value.slice(ta.selectionStart,ta.selectionEnd).trim();
+   if(sel)ta.value=sel;else $('quotesStatus').textContent='Select the part to keep first.'};
+  d.querySelector('[data-a=cancel]').onclick=()=>{ed.hidden=true};
+  d.querySelector('[data-a=save]').onclick=()=>saveQuoteEdit(x,
+   ed.querySelector('[data-f=text]').value,
+   ed.querySelector('[data-f=commentary]').value,
+   ed.querySelector('[data-f=tags]').value);
   $('quoteList').appendChild(d)}
 }
-$('quoteSearch').oninput=renderQuotes;
+$('quoteSearch').oninput=()=>renderQuotes(true);
+$('quoteTitleFilter').onchange=()=>renderQuotes(true);
+$('quoteTagFilter').onchange=()=>renderQuotes(true);
+$('quoteJump').onclick=()=>{const date=$('quoteDate').value;
+ if(!date){$('quotesStatus').textContent='Pick a date first.';return}
+ const t=[...document.querySelectorAll('#quoteList [data-date]')].find(el=>el.dataset.date<=date);
+ if(t){t.scrollIntoView({block:'start'});$('quotesStatus').textContent='Jumped to '+t.dataset.date}
+ else $('quotesStatus').textContent='No quotes saved on or before that date (in the current filter).'};
 $('exportMd').onclick=()=>download('speed-reader-quotes.md',quotesToMarkdown(getQuotes()),'text/markdown');
 $('exportTxt').onclick=()=>download('speed-reader-quotes.txt',quotesToText(getQuotes()),'text/plain');
 $('shareQuotes').onclick=()=>shareText('Speed Reader Quotes',quotesToMarkdown(getQuotes()));
