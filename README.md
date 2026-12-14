@@ -91,3 +91,5 @@ common-word or short-word discounts. Em/en dash between letters splits
 into two display tokens (BOM/zero-width stripped; digit ranges stay
 joined); hyphen compounds split at 13+ letters. Token counts can shift
 slightly in dash-heavy books; saved positions rescale by total.
+
+Long-word bump (v19, 2026-12-14): length +12%/letter over 7 capped +84% (11 letters x1.48, 12 x1.60, 14+ x1.84), parity with firmware v1.5.13; catch-up floor 90% for 8+ letter words so render/timer debt cannot flash them.

@@ -1,15 +1,15 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v18 (pacing reset)';
+const APP_VERSION='v19 (long words)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
 async function dbPut(v){const db=await idb();return new Promise((res,rej)=>{const t=db.transaction('texts','readwrite');t.objectStore('texts').put(v);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
 async function dbAll(){const db=await idb();return new Promise((res,rej)=>{const q=db.transaction('texts').objectStore('texts').getAll();q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}
-// Tokenizer / pacing (v18: parity with firmware v1.5.12 pacing reset --
-// clause x1.5 / sentence x2.2 / paragraph floor x2.8; length +8%/letter
-// over 7 capped +60%; proper max(punct,1.15xlength), acronym
+// Tokenizer / pacing (v19: parity with firmware v1.5.13 --
+// clause x1.5 / sentence x2.2 / paragraph floor x2.8; length +12%/letter
+// over 7 capped +84%; proper max(punct,1.15xlength), acronym
 // max(punct,1.10xlength), opener x1.10 plain non-common only; no common/
 // short discounts and NO punctuation lead-in (v17 draft superseded).
 // Em/en-dash splitting, BOM/ZW strip, 13+ letter compound splitting kept).
@@ -79,7 +79,7 @@ function dwellMs(tok,wpm,resume){
  if(/[.!?]["'”’)]?$/.test(w))punct=2.2;
  else if(/[,;:]["'”’)]?$/.test(w)||(/[\u2014\u2013-]$/.test(w)&&!tok.compoundPart))punct=1.5;
  const letters=letterCount(w);
- const length=letters>7?1+Math.min(.60,(letters-7)*.08):1; // +8%/letter over 7, cap +60%
+ const length=letters>7?1+Math.min(.84,(letters-7)*.12):1; // +12%/letter over 7, cap +84% (11=1.48, 12=1.60, 14+=1.84)
  const core=w.replace(/^[^A-Za-zÀ-ÿ]+/,'');
  const coreLetters=(core.match(/[A-Za-zÀ-ÿ]/g)||[]).length;
  const plain=!/([.!?,;:\u2014\u2013-])["'”’)]?$/.test(w);
@@ -508,7 +508,7 @@ if(window.visualViewport)visualViewport.addEventListener('resize',()=>{if(!$('re
 function schedule(){
  if(!playing)return;const now=performance.now();if(!nextAt)nextAt=now;
  const d=dwellMs(tokens[idx],wpm,resumeBeat);resumeBeat=false;nextAt+=d;
- let delay=nextAt-now;if(delay<d*.6){nextAt=now+Math.max(delay,d*.6);delay=nextAt-now} // catch-up floor
+ const floor=letterCount(tokens[idx].w)>=8?.9:.6;let delay=nextAt-now;if(delay<d*floor){nextAt=now+d*floor;delay=nextAt-now} // catch-up floor: 8+ letter words keep >=90% nominal visible dwell
  timer=setTimeout(()=>{readTimes.push(readAccum+(performance.now()-readStart));idx++;if(idx>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();return}renderWord();if(idx%20===0)savePos();schedule()},Math.max(0,delay));
 }
 // Minimal reader: while playing only word+focal ticks, clip rail and
