@@ -1,27 +1,81 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v16 (comments)';
+const APP_VERSION='v17 (pacing reset)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
 async function dbPut(v){const db=await idb();return new Promise((res,rej)=>{const t=db.transaction('texts','readwrite');t.objectStore('texts').put(v);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
 async function dbAll(){const db=await idb();return new Promise((res,rej)=>{const q=db.transaction('texts').objectStore('texts').getAll();q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}
-// Tokenizer / pacing (mirrors firmware + v1.5.2 rules)
+// Tokenizer / pacing (v17: parity with firmware v1.5.11 -- punctuation
+// reset lead-in, em/en-dash splitting, 13+ letter compound splitting,
+// length curve +10%/letter over 7 to +70% at 14 then +5% to +90% at 18,
+// proper x1.6 / acronym x1.4 / opener x1.25 / common x0.85 / short x0.92).
+// pacing-pure-start
+const COMMON_WORDS=new Set('the of and a an in to is was he for it with as his on be at by i this had not are but from or have they which one you were her all she there would their we him been has when who will no more if out so what up its about into than them can only other some could these two may then next do first any my now such like our me even most also did many before must through back where much your well down should because each just those how too very still own here between both being under never same another while last might us since against over after am isn\'t aren\'t wasn\'t weren\'t don\'t doesn\'t didn\'t can\'t couldn\'t won\'t wouldn\'t shouldn\'t i\'m i\'ll i\'d i\'ve you\'re you\'ll you\'ve he\'s she\'s it\'s we\'re we\'ve they\'re they\'ve that\'s there\'s what\'s let\'s does done having get gets got make makes made go goes went come came see saw know knew take took say said says think thought look looked want wanted give gave use used find found tell told ask asked seem seemed feel felt try tried leave left call called keep kept let begin began show showed hear heard play run move live bring happen write sit stand lose pay meet set learn change lead watch follow stop speak read allow add spend grow open walk win offer remember love consider appear buy wait serve die send build stay fall cut reach kill remain suggest raise pass sell require report decide pull again once twice always often sometimes ever already yet almost quite rather perhaps maybe probably really actually simply however therefore thus hence instead otherwise besides moreover meanwhile finally indeed certainly possibly clearly obviously exactly generally usually recently currently initially suddenly gradually carefully quickly slowly easily hardly nearly mostly mainly largely lately soon later today tomorrow yesterday why few'.split(' '));
 function orpIndex(word){const letters=[...word].filter(c=>/[A-Za-zÀ-ÿ]/.test(c)).length;let target=letters<=1?0:letters<=5?1:letters<=9?2:letters<=13?3:4;let seen=-1;for(let i=0;i<word.length;i++){if(/[A-Za-zÀ-ÿ]/.test(word[i])){seen++;if(seen===target)return i}}return 0}
-function splitLongHyphen(tok){if(!tok.includes('-')||tok.length<=12)return[tok];const parts=[];let cur='';for(const ch of tok){cur+=ch;if(ch==='-'){parts.push(cur);cur=''}}if(cur)parts.push(cur);return parts.filter(Boolean)}
+function letterCount(w){return (w.match(/[A-Za-zÀ-ÿ]/g)||[]).length}
+// Split a raw token into display parts: em/en dash between letters always
+// splits (dash stays on the first part, which keeps its dash pause; the
+// next part gets the clause reset). Hyphen compounds split only at 13+
+// letters (short compounds like "well-known" stay whole). BOM/zero-width
+// (Holmes: "observer<BOM>—excellent") is stripped before splitting.
+function splitToken(raw){
+ const tok=raw.replace(/[\uFEFF\u200B\u200C\u200D\u2060]/g,'');
+ if(!tok)return[];
+ let segs=[tok];
+ if(/[\u2014\u2013]/.test(tok)){
+  segs=[];let cur='';
+  for(let i=0;i<tok.length;i++){
+   cur+=tok[i];
+   if((tok[i]==='\u2014'||tok[i]==='\u2013')&&/[A-Za-zÀ-ÿ]/.test(cur.slice(0,-1))&&/[A-Za-zÀ-ÿ]/.test(tok.slice(i+1))){segs.push(cur);cur=''}
+  }
+  if(cur)segs.push(cur);
+ }
+ const parts=[];
+ for(const seg of segs){
+  if(seg.includes('-')&&letterCount(seg)>=13){
+   const subs=[];let cur='';
+   for(let i=0;i<seg.length;i++){cur+=seg[i];if(seg[i]==='-'&&/[A-Za-zÀ-ÿ0-9]/.test(cur.slice(0,-1))&&/[A-Za-zÀ-ÿ0-9]/.test(seg.slice(i+1))){subs.push(cur);cur=''}}
+   if(cur)subs.push(cur);
+   subs.forEach((w,i)=>parts.push({w,compound:i<subs.length-1}));
+  }else parts.push({w:seg,compound:false});
+ }
+ return parts.filter(p=>p.w);
+}
+const PACING_ABBR=new Set('mr mrs ms dr st mt jr sr prof rev capt col gen lt sgt hon messrs mme mlle gov sen rep fr'.split(' '));
+function sentenceEndWord(w){
+ const e=String(w||'').replace(/["'”’)]+$/,'');
+ if(/[!?]$/.test(e))return true;
+ if(!/\.$/.test(e))return false;
+ const m=e.match(/([A-Za-zÀ-ÿ]+)\.$/);
+ if(m&&PACING_ABBR.has(m[1].toLowerCase()))return false;
+ if(/(^|[^A-Za-zÀ-ÿ])[A-ZÀ-Þ]\.$/.test(e))return false;
+ return true;
+}
+// Punctuation reset: lead-in factor for the word AFTER prev.
+function leadInAfter(prev,paraStart){
+ if(paraStart)return 1.35;
+ if(!prev)return 1;
+ if(sentenceEndWord(prev))return 1.30;
+ if(/[,;:\u2014\u2013-]["'”’)]?$/.test(prev))return 1.20;
+ return 1;
+}
 function tokenize(text){
- const chapters=[];const tokens=[];let paraEndNext=false,sentenceStart=true;
- for(const rawLine of String(text).split(/\r?\n/)){
+ const chapters=[];const tokens=[];let paraNext=false,sentenceStart=true,prevW=null;
+ for(const rawLine of String(text).replace(/[\uFEFF\u200B\u200C\u200D\u2060]/g,'').split(/\r?\n/)){ // strip ZW first: JS \s treats BOM as whitespace
   const m=rawLine.trim().match(/^\[\[CHAPTER:\s*(.+?)\]\]$/i);
-  if(m){chapters.push({title:m[1],index:tokens.length});paraEndNext=true;sentenceStart=true;continue}
-  if(!rawLine.trim()){paraEndNext=true;continue}
+  if(m){chapters.push({title:m[1],index:tokens.length});if(tokens.length)tokens[tokens.length-1].para=true;paraNext=true;sentenceStart=true;continue}
+  if(!rawLine.trim()){if(tokens.length)tokens[tokens.length-1].para=true;paraNext=true;continue}
   for(const raw of rawLine.trim().split(/\s+/)){
-   const parts=splitLongHyphen(raw);
-   parts.forEach((p,pi)=>{
+   const parts=splitToken(raw);
+   parts.forEach((part,pi)=>{
     const last=pi===parts.length-1;
-    tokens.push({w:p,para:paraEndNext&&last,paraStart:paraEndNext&&pi===0&&tokens.length>0,sentenceStart:sentenceStart&&pi===0,chapter:chapters.length-1});
-    if(last){paraEndNext=false;sentenceStart=/[.!?]["'”’)]?$/.test(p)}
+    const paraStart=paraNext&&pi===0&&tokens.length>0;
+    const leadIn=pi===0?leadInAfter(prevW,paraStart)
+      :(/[\u2014\u2013]$/.test(parts[pi-1].w)?1.20:1);
+    tokens.push({w:part.w,para:false,paraStart,sentenceStart:sentenceStart&&pi===0,leadIn,compoundPart:part.compound,chapter:chapters.length-1});
+    if(last){paraNext=false;sentenceStart=sentenceEndWord(part.w)||paraStart;prevW=part.w}
    });
   }
  }
@@ -30,16 +84,26 @@ function tokenize(text){
 function dwellMs(tok,wpm,resume){
  let mult=1;const w=tok.w;
  if(/[.!?]["'”’)]?$/.test(w))mult=Math.max(mult,2.2);
- else if(/[,;:]["'”’)]?$/.test(w)||/[—–-]$/.test(w))mult=Math.max(mult,1.5);
- if(tok.para)mult=Math.max(mult,2.8);
- const letters=(w.match(/[A-Za-zÀ-ÿ]/g)||[]).length;
- if(letters>8)mult*=1+Math.min(.5,(letters-8)*.06);
+ else if(/[,;:]["'”’)]?$/.test(w)||(/[\u2014\u2013-]$/.test(w)&&!tok.compoundPart))mult=Math.max(mult,1.5);
+ const letters=letterCount(w);
+ if(letters>7){let extra=Math.min(.7,(letters-7)*.10);if(letters>14)extra=Math.min(.9,extra+(letters-14)*.05);mult*=1+extra}
  const core=w.replace(/^[^A-Za-zÀ-ÿ]+/,'');
- if(!tok.sentenceStart&&/^[A-ZÀ-Þ][a-zà-ÿ]/.test(core))mult*=1.3; // proper name
- else if(/^[A-Z]{2,}$/.test(core.replace(/[^A-Z]/g,''))&&letters>=2&&core===core.toUpperCase())mult*=1.2; // acronym
- if(resume)mult*=2;
+ const coreLetters=(core.match(/[A-Za-zÀ-ÿ]/g)||[]).length;
+ const plain=!/([.!?,;:\u2014\u2013-])["'”’)]?$/.test(w);
+ if(coreLetters>=2&&/^[A-ZÀ-Þ]/.test(core)&&core===core.toUpperCase()&&!/[a-zà-ÿ]/.test(core))mult*=1.4; // acronym
+ else if(!tok.sentenceStart&&/^[A-ZÀ-Þ][a-zà-ÿ]/.test(core)&&coreLetters>=2)mult*=1.6; // proper name
+ else if(!tok.compoundPart&&plain){
+  const bare=core.replace(/[^A-Za-zÀ-ÿ']+$/,'').toLowerCase();
+  if(COMMON_WORDS.has(bare))mult*=.85;
+  else if(tok.sentenceStart&&/^[A-ZÀ-Þ][a-zà-ÿ]/.test(core)&&coreLetters>=2)mult*=1.25; // opener
+  else if(letters>=1&&letters<=3)mult*=.92;
+ }
+ mult*=tok.leadIn||1; // punctuation reset, after discounts so they cannot erase it
+ if(tok.para)mult=Math.max(mult,2.8); // last word before a paragraph break
+ if(resume)mult=Math.max(mult,2);
  return 60000/wpm*mult;
 }
+// pacing-pure-end
 // Listen mode (v12): Web Speech system voice reads sentence-sized
 // chunks while RSVP follows. iOS gives no reliable word timestamps, so
 // position inside a chunk is estimated from elapsed time and corrected
@@ -52,7 +116,7 @@ function speechChunkFrom(toks,start){
  let end=start,text='',offsets=[];
  while(end<toks.length){
   const t=toks[end];
-  const sep=end===start?'':(t.paraStart?' ':toks[end-1].w.endsWith('-')?'':' ');
+  const sep=end===start?'':(t.paraStart?' ':/[-\u2014\u2013]$/.test(toks[end-1].w)?'':' ');
   if(end>start&&(text.length+sep.length+t.w.length>220||end-start>=42))break;
   offsets.push(text.length+sep.length);text+=sep+t.w;
   const sentenceEnd=/[.!?]["'”’)]?$/.test(t.w);
@@ -187,7 +251,7 @@ function clipRange(toks,endIdx,seconds,wpm){
  ({start,end}=roundClipToSentences(toks,start,end));
  let text='';
  for(let i=start;i<=end;i++){
-  if(i>start)text+=toks[i].paraStart?'\n\n':(toks[i-1].w.endsWith('-')?'':' ');
+  if(i>start)text+=toks[i].paraStart?'\n\n':(/[-\u2014\u2013]$/.test(toks[i-1].w)?'':' ');
   text+=toks[i].w;
  }
  return{start,end,text:text.trim()};

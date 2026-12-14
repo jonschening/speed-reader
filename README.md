@@ -79,3 +79,13 @@ load, local read, and sync return; tombstoned comments never resurrect.
 A discussion question's initial notes become its first comment. Search
 covers comment text; Markdown/text exports and copy/share list each
 comment with its timestamp.
+
+Pacing reset (v17, 2026-12-14): parity with firmware v1.5.11. The word
+after punctuation gets a lead-in (clause/dash x1.20, sentence x1.30,
+paragraph x1.35) stacking with length/name factors, so long words no
+longer flash faster than the short punctuated word before them. Em/en
+dash between letters splits into two display tokens (BOM/zero-width
+stripped; digit ranges stay joined); hyphen compounds split at 13+
+letters. Length curve, proper/acronym/opener/common/short factors now
+match the firmware. Token counts can shift slightly in dash-heavy
+books; saved positions rescale by total.
