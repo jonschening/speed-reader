@@ -80,12 +80,14 @@ A discussion question's initial notes become its first comment. Search
 covers comment text; Markdown/text exports and copy/share list each
 comment with its timestamp.
 
-Pacing reset (v17, 2026-12-14): parity with firmware v1.5.11. The word
-after punctuation gets a lead-in (clause/dash x1.20, sentence x1.30,
-paragraph x1.35) stacking with length/name factors, so long words no
-longer flash faster than the short punctuated word before them. Em/en
-dash between letters splits into two display tokens (BOM/zero-width
-stripped; digit ranges stay joined); hyphen compounds split at 13+
-letters. Length curve, proper/acronym/opener/common/short factors now
-match the firmware. Token counts can shift slightly in dash-heavy
-books; saved positions rescale by total.
+Pacing reset (v18, 2026-12-14): parity with firmware v1.5.12, replacing
+the v17 draft punctuation lead-in (removed entirely -- no factor for the
+word after punctuation). Clause x1.5, sentence x2.2, paragraph floor
+x2.8 on the last word before the break; length +8%/letter over 7 capped
++60%; proper nouns max(punct, 1.15 x length) and acronyms
+max(punct, 1.10 x length), so they never stack with punctuation;
+capitalised non-common sentence openers x1.10 on plain tokens only; no
+common-word or short-word discounts. Em/en dash between letters splits
+into two display tokens (BOM/zero-width stripped; digit ranges stay
+joined); hyphen compounds split at 13+ letters. Token counts can shift
+slightly in dash-heavy books; saved positions rescale by total.
