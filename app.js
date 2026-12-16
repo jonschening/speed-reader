@@ -1,10 +1,10 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v20 (position sync)';
+const APP_VERSION='v21 (own-voice audio)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
-function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',2);r.onupgradeneeded=()=>{const db=r.result;if(!db.objectStoreNames.contains('texts'))db.createObjectStore('texts',{keyPath:'id'});if(!db.objectStoreNames.contains('audio'))db.createObjectStore('audio',{keyPath:'name'})};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
 async function dbPut(v){const db=await idb();return new Promise((res,rej)=>{const t=db.transaction('texts','readwrite');t.objectStore('texts').put(v);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
 async function dbAll(){const db=await idb();return new Promise((res,rej)=>{const q=db.transaction('texts').objectStore('texts').getAll();q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}
 // Tokenizer / pacing (v19: parity with firmware v1.5.13 --
@@ -367,6 +367,87 @@ const normTitle=t=>String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()
 // (queued since 2026-12-12, acked with bookId, or pushed via storeText),
 // matched by exact bookId or normalized title.
 function hasStoredText(b){return storedTexts.some(t=>t.bookId===b.id||normTitle(t.title)===normTitle(b.title))}
+
+// Own-voice audio (v21): private MP3 segments in Drive via relay
+// audioList/audioChunk (token-auth). Click downloads in 4MB chunks,
+// caches blob in IndexedDB for offline car/plane playback, resumes.
+const AUDIO_LABELS={
+ 'berkeley-segment1.mp3':'Berkeley 1 · Preface–Introduction §7 · 8:58',
+ 'berkeley-segment2.mp3':'Berkeley 2 · Introduction §8–Part I §10 · 43:47',
+ 'berkeley-segment2-1.5x.mp3':'Berkeley 2 · Introduction §8–Part I §10 · 29:11',
+ 'berkeley-segment3.mp3':'Berkeley 3 · Part I §11–52 · 44:27',
+ 'berkeley-segment3-1.5x.mp3':'Berkeley 3 · Part I §11–52 · 29:38',
+ 'berkeley-segment4.mp3':'Berkeley 4 · Part I §53–91',
+ 'berkeley-segment4-1.5x.mp3':'Berkeley 4 · Part I §53–91',
+ 'berkeley-segment5.mp3':'Berkeley 5 · Part I §92–130',
+ 'berkeley-segment5-1.5x.mp3':'Berkeley 5 · Part I §92–130',
+ 'berkeley-segment6.mp3':'Berkeley 6 · Part I §131–156',
+ 'berkeley-segment6-1.5x.mp3':'Berkeley 6 · Part I §131–156'};
+let audioFiles=[];
+async function audioDbPut(v){const db=await idb();return new Promise((res,rej)=>{const t=db.transaction('audio','readwrite');t.objectStore('audio').put(v);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
+async function audioDbGet(name){const db=await idb();return new Promise((res,rej)=>{const q=db.transaction('audio').objectStore('audio').get(name);q.onsuccess=()=>res(q.result||null);q.onerror=()=>rej(q.error)})}
+async function syncAudio(){
+ const box=$('audioList');if(!box)return;
+ if(!store.get('token','')){box.innerHTML='<p class="muted">Add relay token in Settings to load private audio.</p>';return}
+ try{const j=await relay({action:'audioList'});audioFiles=j.audio||[];renderAudio()}
+ catch(e){box.innerHTML='<p class="muted">Audio sync failed: '+e.message+'</p>'}
+}
+function renderAudio(){
+ const box=$('audioList');box.innerHTML='';
+ if(!audioFiles.length){box.innerHTML='<p class="muted">No audio segments yet.</p>';return}
+ const groups={};
+ for(const f of audioFiles){
+  const m=f.name.match(/^(.*?segment\d+)(-1\.5x)?\.mp3$/i);
+  const key=m?m[1]:f.name;
+  (groups[key]=groups[key]||[]).push(f);
+ }
+ for(const key of Object.keys(groups).sort()){
+  const files=groups[key].sort((a,b)=>a.name.localeCompare(b.name));
+  const d=document.createElement('div');d.className='book audioBook';
+  const title=(AUDIO_LABELS[files[0].name]||files[0].name).replace(/ · [\d:]+$/,'');
+  d.innerHTML='<h3></h3><div class="muted">Own voice · tap speed to download/cache &amp; play</div><div class="bookActions"></div><p class="audioStatus muted" aria-live="polite"></p>';
+  d.querySelector('h3').textContent=title;
+  const actions=d.querySelector('.bookActions'),status=d.querySelector('.audioStatus');
+  for(const f of files){
+   const speed=/1\.5x/.test(f.name)?'1.5×':'1×';
+   const btn=document.createElement('button');btn.type='button';btn.className='deviceBtn';
+   btn.textContent='▶ '+speed+' · '+Math.round(f.bytes/1048576)+' MB';
+   btn.onclick=()=>playAudioFile(f,btn,status);
+   actions.appendChild(btn);
+  }
+  box.appendChild(d);
+ }
+}
+async function playAudioFile(f,btn,status){
+ const player=$('audioPlayer');
+ try{
+  btn.disabled=true;
+  let rec=await audioDbGet(f.name).catch(()=>null);
+  if(!rec||!rec.blob||rec.bytes!==f.bytes){
+   const parts=[];const CH=4194304;
+   for(let off=0;off<f.bytes;off+=CH){
+    status.textContent='Downloading '+Math.round(100*off/f.bytes)+'% …';
+    const j=await relay({action:'audioChunk',id:f.id,offset:off,length:CH});
+    const bin=atob(j.data);const arr=new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
+    parts.push(arr);
+   }
+   const blob=new Blob(parts,{type:'audio/mpeg'});
+   rec={name:f.name,bytes:f.bytes,blob};
+   await audioDbPut(rec).catch(()=>{});
+   status.textContent='Cached on this phone for offline playback.';
+  }else status.textContent='Playing cached copy (offline-ready).';
+  if(player.dataset.url)URL.revokeObjectURL(player.dataset.url);
+  const url=URL.createObjectURL(rec.blob);
+  player.dataset.url=url;player.dataset.name=f.name;player.src=url;
+  player.hidden=false;
+  const saved=store.get('audioPos.'+f.name,0);
+  player.onloadedmetadata=()=>{if(saved>5&&saved<player.duration-10)player.currentTime=saved};
+  await player.play();
+ }catch(e){status.textContent='Audio failed: '+e.message}
+ finally{btn.disabled=false}
+}
+
 async function syncLibrary(){
  if(!store.get('token','')){$('status').textContent='Local books only. Add relay token in Settings to sync library.';return}
  $('status').textContent='Syncing…';
@@ -376,7 +457,7 @@ async function syncLibrary(){
   const dl=remoteBooks.filter(hasStoredText).length;
   $('status').textContent=`Synced ${remoteBooks.length} library books (${dl} downloadable) · ${queued.length} queued texts.`;
  }catch(e){$('status').textContent='Sync failed: '+e.message}
- renderLibrary();
+ renderLibrary();syncAudio();
 }
 function allBooks(){
  const localIds=new Set(localBooks.map(b=>b.id));
@@ -774,7 +855,7 @@ $('fileInput').onchange=async e=>{const f=e.target.files[0];if(f)addLocal(f.name
 $('saveToken').onclick=async()=>{store.set('token',$('tokenInput').value.trim());show('libraryView');await syncLibrary()};
 $('clearToken').onclick=()=>{store.set('token','');$('tokenInput').value='';remoteBooks=[];queued=[];storedTexts=[];remotePositions={};renderLibrary()};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();savePos()}else{syncLibrary();applyRemoteIfNewer()}});
-(async()=>{for(const id of['appVersion','versionLine']){const e=$(id);if(e)e.textContent='Speed Reader '+APP_VERSION}getQuotes();localBooks=await dbAll();renderLibrary();syncLibrary();
+(async()=>{const ap=$('audioPlayer');if(ap){ap.addEventListener('timeupdate',()=>{if(ap.dataset.name&&Math.floor(ap.currentTime)%5===0)store.set('audioPos.'+ap.dataset.name,ap.currentTime)});ap.addEventListener('pause',()=>{if(ap.dataset.name)store.set('audioPos.'+ap.dataset.name,ap.currentTime)})}for(const id of['appVersion','versionLine']){const e=$(id);if(e)e.textContent='Speed Reader '+APP_VERSION}getQuotes();localBooks=await dbAll();renderLibrary();syncLibrary();
  if('serviceWorker'in navigator){
   let refreshing=false;
   navigator.serviceWorker.addEventListener('controllerchange',()=>{
