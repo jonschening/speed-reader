@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v19 (long words)';
+const APP_VERSION='v20 (position sync)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',1);r.onupgradeneeded=()=>r.result.createObjectStore('texts',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -451,6 +451,7 @@ async function openBook(b){
   // queue-time retention shipped); best-effort.
   relayPost({action:'storeText',bookId:book.id,title:book.title,text:book.text,tags:book.tags,source:'pwa'}).catch(()=>{})}
  cur=book;const parsed=tokenize(book.text||'');tokens=parsed.tokens;chapters=parsed.chapters;
+ await refreshRemotePosition(book.id); // v20: fresh LWW pull before resolving place
  idx=resolvePos(book);
  readTimes=[];readAccum=0;$('bookTitle').textContent=book.title;$('chapterList').hidden=true;show('readerView');syncPlayUI();renderWord();renderChapters();
 }
@@ -468,14 +469,38 @@ function resolvePos(book){
  cands.sort((a,b)=>b.at-a.at);
  return Math.max(0,Math.min(cands[0].idx,tokens.length-1));
 }
+// v20 position sync: pull the relay's record for one book (reader pushes
+// there too now) so resolvePos/apply use fresh LWW data, not the last
+// library sync. Best-effort: offline keeps the cached record.
+async function refreshRemotePosition(bookId){
+ if(!store.get('token',''))return null;
+ try{const j=await relay({action:'position',bookId});
+  if(j.position)remotePositions[bookId]=j.position;else delete remotePositions[bookId];
+  return j.position||null}catch(e){return null}
+}
+// If the relay (e.g. hardware reader) wrote a newer place for the open book
+// and we are paused, move to it. Local copy keeps the remote timestamp so
+// it is never re-pushed as a newer write.
+async function applyRemoteIfNewer(){
+ if(!cur||playing)return;
+ const rp=await refreshRemotePosition(cur.id);if(!rp||playing)return;
+ const local=store.get('pos.'+cur.id,null);
+ if(Date.parse(rp.updated)<=(local?local.at||0:0))return;
+ idx=Math.max(0,Math.min(rp.total===tokens.length?rp.idx:Math.round((rp.pct||0)/100*tokens.length),tokens.length-1));
+ store.set('pos.'+cur.id,{idx,total:tokens.length,at:Date.parse(rp.updated)||Date.now()});
+ renderWord();
+}
 let posPushTimer=null;
 function savePos(){if(!cur)return;const at=Date.now();store.set('pos.'+cur.id,{idx,total:tokens.length,at});
  if(!store.get('token',''))return;
+ // v20: capture the write now; the debounced push must not pick up a
+ // different book/idx if the user moves on before the timer fires.
+ const snap={bookId:cur.id,idx,total:tokens.length,at};
  clearTimeout(posPushTimer);
- posPushTimer=setTimeout(()=>{if(!cur)return;
-  relayPost({action:'position',bookId:cur.id,idx,total:tokens.length,
-   pct:tokens.length?100*idx/tokens.length:0,updated:at,source:'pwa'})
-   .then(j=>{if(j.position)remotePositions[cur.id]=j.position}).catch(()=>{})},1500)}
+ posPushTimer=setTimeout(()=>{
+  relayPost({action:'position',bookId:snap.bookId,idx:snap.idx,total:snap.total,
+   pct:snap.total?100*snap.idx/snap.total:0,updated:snap.at,source:'pwa'})
+   .then(j=>{if(j.position)remotePositions[snap.bookId]=j.position}).catch(()=>{})},1500)}
 function measured(){const now=readAccum+(playing&&readStart?performance.now()-readStart:0);const win=readTimes.filter(t=>now-t<=60000);if(now<5000||win.length<5)return null;const span=Math.min(now,60000);return Math.round(win.length/(span/60000))}
 function renderWord(){
  const t=tokens[idx];if(!t){$('wPre').textContent='';$('wOrp').textContent='THE END';$('wPost').textContent='';return}
@@ -748,7 +773,7 @@ $('addPaste').onclick=()=>{if($('pasteText').value.trim())addLocal($('pasteTitle
 $('fileInput').onchange=async e=>{const f=e.target.files[0];if(f)addLocal(f.name.replace(/\.txt$/i,''),await f.text())};
 $('saveToken').onclick=async()=>{store.set('token',$('tokenInput').value.trim());show('libraryView');await syncLibrary()};
 $('clearToken').onclick=()=>{store.set('token','');$('tokenInput').value='';remoteBooks=[];queued=[];storedTexts=[];remotePositions={};renderLibrary()};
-document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();savePos()}else syncLibrary()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();savePos()}else{syncLibrary();applyRemoteIfNewer()}});
 (async()=>{for(const id of['appVersion','versionLine']){const e=$(id);if(e)e.textContent='Speed Reader '+APP_VERSION}getQuotes();localBooks=await dbAll();renderLibrary();syncLibrary();
  if('serviceWorker'in navigator){
   let refreshing=false;
