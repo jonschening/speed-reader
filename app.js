@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v21 (own-voice audio)';
+const APP_VERSION='v23 (private audio)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',2);r.onupgradeneeded=()=>{const db=r.result;if(!db.objectStoreNames.contains('texts'))db.createObjectStore('texts',{keyPath:'id'});if(!db.objectStoreNames.contains('audio'))db.createObjectStore('audio',{keyPath:'name'})};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -382,7 +382,9 @@ const AUDIO_LABELS={
  'berkeley-segment5.mp3':'Berkeley 5 · Part I §92–130',
  'berkeley-segment5-1.5x.mp3':'Berkeley 5 · Part I §92–130',
  'berkeley-segment6.mp3':'Berkeley 6 · Part I §131–156',
- 'berkeley-segment6-1.5x.mp3':'Berkeley 6 · Part I §131–156'};
+ 'berkeley-segment6-1.5x.mp3':'Berkeley 6 · Part I §131–156',
+ 'berkeley-gielgud-first30.mp3':'Berkeley · Gielgud-style · Preface–Introduction §18 · 27:03',
+ 'berkeley-attenborough-first30.mp3':'Berkeley · David-style · Preface–Introduction §16 · 31:01'};
 let audioFiles=[];
 async function audioDbPut(v){const db=await idb();return new Promise((res,rej)=>{const t=db.transaction('audio','readwrite');t.objectStore('audio').put(v);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
 async function audioDbGet(name){const db=await idb();return new Promise((res,rej)=>{const q=db.transaction('audio').objectStore('audio').get(name);q.onsuccess=()=>res(q.result||null);q.onerror=()=>rej(q.error)})}
@@ -405,7 +407,8 @@ function renderAudio(){
   const files=groups[key].sort((a,b)=>a.name.localeCompare(b.name));
   const d=document.createElement('div');d.className='book audioBook';
   const title=(AUDIO_LABELS[files[0].name]||files[0].name).replace(/ · [\d:]+$/,'');
-  d.innerHTML='<h3></h3><div class="muted">Own voice · tap speed to download/cache &amp; play</div><div class="bookActions"></div><p class="audioStatus muted" aria-live="polite"></p>';
+  const voice=/gielgud/i.test(files[0].name)?'Gielgud-style synthetic voice':/attenborough/i.test(files[0].name)?'David-style synthetic voice':'Own voice';
+  d.innerHTML='<h3></h3><div class="muted">'+voice+' · tap speed to download/cache &amp; play</div><div class="bookActions"></div><p class="audioStatus muted" aria-live="polite"></p>';
   d.querySelector('h3').textContent=title;
   const actions=d.querySelector('.bookActions'),status=d.querySelector('.audioStatus');
   for(const f of files){
