@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v23 (private audio)';
+const APP_VERSION='v24 (private audio)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',2);r.onupgradeneeded=()=>{const db=r.result;if(!db.objectStoreNames.contains('texts'))db.createObjectStore('texts',{keyPath:'id'});if(!db.objectStoreNames.contains('audio'))db.createObjectStore('audio',{keyPath:'name'})};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -384,7 +384,9 @@ const AUDIO_LABELS={
  'berkeley-segment6.mp3':'Berkeley 6 · Part I §131–156',
  'berkeley-segment6-1.5x.mp3':'Berkeley 6 · Part I §131–156',
  'berkeley-gielgud-first30.mp3':'Berkeley · Gielgud-style · Preface–Introduction §18 · 27:03',
- 'berkeley-attenborough-first30.mp3':'Berkeley · David-style · Preface–Introduction §16 · 31:01'};
+ 'berkeley-attenborough-first30.mp3':'Berkeley · David-style · Preface–Introduction §16 · 31:01',
+ 'berkeley-attenborough-intro17-part1-12.mp3':'Berkeley · David-style · Introduction §17–Part I §12 · 29:34',
+ 'berkeley-attenborough-preface-part1-12.mp3':'Berkeley · David-style · Preface–Part I §12 · 60:36'};
 let audioFiles=[];
 async function audioDbPut(v){const db=await idb();return new Promise((res,rej)=>{const t=db.transaction('audio','readwrite');t.objectStore('audio').put(v);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
 async function audioDbGet(name){const db=await idb();return new Promise((res,rej)=>{const q=db.transaction('audio').objectStore('audio').get(name);q.onsuccess=()=>res(q.result||null);q.onerror=()=>rej(q.error)})}
