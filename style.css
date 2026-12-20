@@ -152,3 +152,12 @@ select{font:inherit;padding:10px;border:1px solid var(--border);border-radius:10
 .parts{margin:8px 0 2px 12px;display:flex;flex-direction:column;gap:6px}
 .partRow{text-align:left;padding:8px 12px;font-size:14px}
 .markBtn{min-height:44px}
+
+/* v26 chapter marquee: numbered title scrolls in / holds-scrolls / exits,
+   matching hardware reader; word hidden while card runs */
+#chapterCard{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);z-index:3;border-top:3px solid var(--accent);border-bottom:3px solid var(--accent);padding:14px 0 18px;overflow:hidden;background:var(--bg)}
+#ccLabel{text-align:center;letter-spacing:.35em;font-size:13px;font-weight:700;color:var(--muted);margin-bottom:8px}
+#ccTitleWrap{overflow:hidden}
+#ccTitle{font-family:'Atkinson Hyperlegible',system-ui,sans-serif;font-size:clamp(30px,8vw,54px);font-weight:700;line-height:1.15;white-space:nowrap;width:max-content;will-change:transform}
+#chapterCard.static #ccTitle{white-space:normal;width:auto;text-align:center;padding:0 16px}
+body.chapter-card-on #word,body.chapter-card-on .guide{visibility:hidden}

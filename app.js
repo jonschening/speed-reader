@@ -1,7 +1,7 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v25 (completed + parts)';
+const APP_VERSION='v26 (chapter marquee)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
 
 /* library-pure-start */
@@ -473,6 +473,21 @@ function dwellMs(tok,wpm,resume){
  return 60000/wpm*mult;
 }
 // pacing-pure-end
+// chapter-card-pure-start
+// Phone chapter marquee (v26), matching firmware v1.5.22: on reading
+// into a chapter start, and on play from a chapter start, the numbered
+// title scrolls in, holds/scrolls across, exits; 3.0-6.5s by length
+// (2800 + 35ms/char, clamped). First word then gets full dwell.
+function chapterCardDurationMs(numberedTitle){
+ return Math.max(3000,Math.min(6500,2800+35*String(numberedTitle||'').length));
+}
+function chapterStartAt(chapters,idx){
+ for(let i=0;i<(chapters||[]).length;i++)
+  if(chapters[i].index===idx&&String(chapters[i].title||'').trim())return i;
+ return -1;
+}
+function chapterCardTitle(chapters,i){return (i+1)+'. '+chapters[i].title}
+// chapter-card-pure-end
 // Listen mode (v12): Web Speech system voice reads sentence-sized
 // chunks while RSVP follows. iOS gives no reliable word timestamps, so
 // position inside a chunk is estimated from elapsed time and corrected
@@ -486,6 +501,7 @@ function speechChunkFrom(toks,start){
  while(end<toks.length){
   const t=toks[end];
   const sep=end===start?'':(t.paraStart?' ':/[-\u2014\u2013]$/.test(toks[end-1].w)?'':' ');
+  if(end>start&&t.chapter!==toks[start].chapter)break; // chapter marquee between chunks
   if(end>start&&(text.length+sep.length+t.w.length>220||end-start>=42))break;
   offsets.push(text.length+sep.length);text+=sep+t.w;
   const sentenceEnd=/[.!?]["'”’)]?$/.test(t.w);
@@ -535,6 +551,8 @@ function speechAdvanceTo(target){
 }
 function speakChunk(start,session){
  if(session!==speechSession||!playing||!voiceOn)return;
+ if(chapterCardBypass!==start&&chapterStartAt(chapters,start)>=0){
+  startChapterCard(()=>{chapterCardBypass=start;if(voiceOn)speakChunk(start,session);else{resumeBeat=true;nextAt=0;schedule()}});return}
  if(start>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();reachedEnd();return}
  idx=start;renderWord();
  const chunk=speechChunkFrom(tokens,start);
@@ -730,6 +748,7 @@ if(!['all','unread','reading','completed'].includes(statusFilter))statusFilter='
 let localMeta=store.get('bookMeta',{});
 const deviceSendStatus={}; // bookId -> {state:'sending'|'sent'|'error',text}; kept across library re-renders
 let cur=null,tokens=[],chapters=[],idx=0,playing=false,timer=null,nextAt=0,resumeBeat=false,backSeq=0,lastBack=0;
+let chapterCard=null,chapterCardBypass=-1; // {chapter,remaining,startedAt,timer,anim,onDone}
 let wpm=store.get('wpm',350),readTimes=[],readStart=null,readAccum=0;
 function authorOf(b){if(b.author)return b.author;const m=(b.title||'').match(/^(.+?)\s+-\s+(.+)$/);return m?m[1]:'Unknown'}
 function applyTheme(){document.body.classList.toggle('dark',store.get('theme','auto')==='dark'||(store.get('theme','auto')==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches))}
@@ -997,6 +1016,7 @@ document.querySelectorAll('#sortSeg button').forEach(b=>b.onclick=()=>{sort=b.da
 document.querySelectorAll('#statusSeg button').forEach(b=>b.onclick=()=>{statusFilter=b.dataset.status;store.set('statusFilter',statusFilter);renderLibrary()});
 $('search').oninput=renderLibrary;
 async function openBook(b){
+ cancelChapterCard();
  if(playing)pause();else stopSpeech();
  let book=b;
  if(b.remote){
@@ -1049,6 +1069,7 @@ async function applyRemoteIfNewer(){
  const rp=await refreshRemotePosition(cur.id);if(!rp||playing)return;
  const local=store.get('pos.'+cur.id,null);
  if(Date.parse(rp.updated)<=(local?local.at||0:0))return;
+ cancelChapterCard();
  idx=Math.max(0,Math.min(rp.total===tokens.length?rp.idx:Math.round((rp.pct||0)/100*tokens.length),tokens.length-1));
  store.set('pos.'+cur.id,{idx,total:tokens.length,at:Date.parse(rp.updated)||Date.now()});
  renderWord();
@@ -1097,18 +1118,78 @@ function schedule(){
  if(!playing)return;const now=performance.now();if(!nextAt)nextAt=now;
  const d=dwellMs(tokens[idx],wpm,resumeBeat);resumeBeat=false;nextAt+=d;
  const floor=letterCount(tokens[idx].w)>=8?.9:.6;let delay=nextAt-now;if(delay<d*floor){nextAt=now+d*floor;delay=nextAt-now} // catch-up floor: 8+ letter words keep >=90% nominal visible dwell
- timer=setTimeout(()=>{readTimes.push(readAccum+(performance.now()-readStart));idx++;if(idx>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();reachedEnd();return}renderWord();if(idx%20===0)savePos();schedule()},Math.max(0,delay));
+ timer=setTimeout(()=>{readTimes.push(readAccum+(performance.now()-readStart));idx++;if(idx>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();reachedEnd();return}renderWord();if(idx%20===0)savePos();
+  if(chapterStartAt(chapters,idx)>=0){startChapterCard(()=>{resumeBeat=true;nextAt=0;chapterCardBypass=idx;if(voiceOn)startSpeech();else schedule()});return}
+  schedule()},Math.max(0,delay));
 }
 // Minimal reader: while playing only word+focal ticks, clip rail and
 // the play/pause icon show; pausing reveals all chrome/controls.
 function syncPlayUI(){document.body.classList.toggle('playing',playing);const b=$('playBtn');b.textContent=playing?'⏸':'▶';b.setAttribute('aria-label',playing?'Pause':'Play');requestAnimationFrame(()=>layoutWord())}
-function play(){if(playing||!tokens.length)return;playing=true;resumeBeat=true;readStart=performance.now();nextAt=0;$('chapterList').hidden=true;syncPlayUI();if(voiceOn)startSpeech();else schedule()}
-function pause(){stopSpeech();if(!playing){syncPlayUI();return}playing=false;clearTimeout(timer);if(readStart)readAccum+=performance.now()-readStart;readStart=null;syncPlayUI();savePos();renderWord()}
+// Chapter marquee card: shown instead of the word while it runs; idx
+// stays on the chapter's first word, which then gets its full dwell
+// (resumeBeat). Pause freezes remaining time + animation; seek/jump/
+// open cancels. onDone resumes RSVP schedule or speech chunk.
+function startChapterCard(onDone){
+ const ci=chapterStartAt(chapters,idx);if(ci<0){onDone&&onDone();return}
+ cancelChapterCard();
+ const title=chapterCardTitle(chapters,ci);
+ chapterCard={chapter:ci,idx,remaining:chapterCardDurationMs(title),startedAt:0,timer:null,anim:null,onDone};
+ const card=$('chapterCard'),label=$('ccLabel'),titleEl=$('ccTitle');
+ if(card){label.textContent='CHAPTER '+(ci+1);titleEl.textContent=title;card.hidden=false;
+  document.body.classList.add('chapter-card-on');
+  const stage=$('stage'),W=stage?stage.clientWidth:0;
+  const reduced=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+  card.classList.toggle('static',!!reduced||!W);
+  if(!reduced&&W&&titleEl.animate){
+   const tw=titleEl.scrollWidth||titleEl.offsetWidth||W;
+   const holdA=tw<=W?(W-tw)/2:0,holdB=tw<=W?(W-tw)/2:W-tw;
+   chapterCard.anim=titleEl.animate([
+    {transform:`translateX(${W}px)`,offset:0},
+    {transform:`translateX(${holdA}px)`,offset:.22},
+    {transform:`translateX(${holdB}px)`,offset:.78},
+    {transform:`translateX(${-tw}px)`,offset:1}],
+    {duration:chapterCard.remaining,easing:'linear',fill:'forwards'});
+  }}
+ resumeChapterCardTimer();
+}
+function resumeChapterCardTimer(){
+ if(!chapterCard)return;
+ chapterCard.startedAt=performance.now();
+ if(chapterCard.anim&&chapterCard.anim.play)chapterCard.anim.play();
+ clearTimeout(chapterCard.timer);
+ chapterCard.timer=setTimeout(finishChapterCard,chapterCard.remaining);
+}
+function freezeChapterCard(){
+ if(!chapterCard||!chapterCard.startedAt)return;
+ chapterCard.remaining=Math.max(0,chapterCard.remaining-(performance.now()-chapterCard.startedAt));
+ chapterCard.startedAt=0;clearTimeout(chapterCard.timer);
+ if(chapterCard.anim&&chapterCard.anim.pause)chapterCard.anim.pause();
+}
+function hideChapterCard(){
+ const card=$('chapterCard');if(card)card.hidden=true;
+ document.body.classList.remove('chapter-card-on');
+}
+function finishChapterCard(){
+ if(!chapterCard)return;
+ const done=chapterCard.onDone;chapterCard=null;hideChapterCard();
+ if(playing&&done)done();
+}
+function cancelChapterCard(){
+ if(chapterCard){clearTimeout(chapterCard.timer);
+  if(chapterCard.anim&&chapterCard.anim.cancel)chapterCard.anim.cancel();chapterCard=null}
+ chapterCardBypass=-1;hideChapterCard();
+}
+function play(){if(playing||!tokens.length)return;playing=true;resumeBeat=true;readStart=performance.now();nextAt=0;$('chapterList').hidden=true;syncPlayUI();
+ if(chapterCard&&chapterCard.idx===idx){chapterCard.onDone=()=>{resumeBeat=true;nextAt=0;chapterCardBypass=idx;if(voiceOn)startSpeech();else schedule()};resumeChapterCardTimer();return} // paused mid-card: remaining time, fresh resume (speech session may have been stopped by pause)
+ if(chapterStartAt(chapters,idx)>=0){startChapterCard(()=>{resumeBeat=true;nextAt=0;chapterCardBypass=idx;if(voiceOn)startSpeech();else schedule()});return}
+ if(voiceOn)startSpeech();else schedule()}
+function pause(){stopSpeech();freezeChapterCard();if(!playing){syncPlayUI();return}playing=false;clearTimeout(timer);if(readStart)readAccum+=performance.now()-readStart;readStart=null;syncPlayUI();savePos();renderWord()}
 $('playBtn').onclick=()=>playing?pause():play();
 $('listenBtn').onclick=()=>{
  voiceOn=!voiceOn;store.set('voiceOn',voiceOn);syncListenUI();
  if(!playing){$('voiceStatus').textContent=voiceOn?'Listen on — tap play and it reads from here.':'';return}
- if(voiceOn){clearTimeout(timer);startSpeech()}
+ if(chapterCard){/* card onDone resumes in the new mode */}
+ else if(voiceOn){clearTimeout(timer);startSpeech()}
  else{stopSpeech();nextAt=0;$('voiceStatus').textContent='';schedule()}
 };
 $('voiceRate').onchange=e=>{voiceRate=+e.target.value;store.set('voiceRate',voiceRate);syncListenUI();restartSpeechIfPlaying()};
@@ -1288,7 +1369,7 @@ $('shareQuotes').onclick=()=>shareText('Speed Reader Quotes',quotesToMarkdown(ge
 $('copyQuotes').onclick=async()=>{try{await navigator.clipboard.writeText(quotesToMarkdown(getQuotes()));$('quotesStatus').textContent='All quotes copied ✓'}catch(e){$('quotesStatus').textContent='Copy failed — use Export'}};
 function setWpm(v){wpm=Math.min(1000,Math.max(100,v));store.set('wpm',wpm);readTimes=[];readAccum=playing?0:readAccum;if(playing)readStart=performance.now();renderWord()}
 $('wpm').oninput=e=>setWpm(+e.target.value);$('slower').onclick=()=>setWpm(wpm-25);$('faster').onclick=()=>setWpm(wpm+25);
-function seekSeconds(sec){const words=Math.round(sec*(voiceOn?165*voiceRate:wpm)/60);idx=Math.min(tokens.length-1,Math.max(0,idx+words));nextAt=0;renderWord();savePos();restartSpeechIfPlaying()}
+function seekSeconds(sec){cancelChapterCard();const words=Math.round(sec*(voiceOn?165*voiceRate:wpm)/60);idx=Math.min(tokens.length-1,Math.max(0,idx+words));nextAt=0;renderWord();savePos();restartSpeechIfPlaying()}
 // gestures: swipe seek; while playing, tap left/right edge of stage
 // -25/+25 WPM (outer 28% each side), tap center pauses. Paused: tap resumes.
 let tx=0,ty=0,tt=0,wpmToastTimer=null;
@@ -1321,9 +1402,9 @@ $('stage').addEventListener('click',e=>{if(!('ontouchstart'in window))stageTap(e
 let armedChapter=-1,armedTimer=null,undoIdx=null;
 function renderChapters(){$('chapterList').innerHTML='';armedChapter=-1;chapters.forEach((c,i)=>{const b=document.createElement('button');b.className='chap';b.textContent=(i+1)+'. '+c.title;b.onclick=()=>{
  if(armedChapter!==i){armedChapter=i;renderChapterArm();clearTimeout(armedTimer);armedTimer=setTimeout(()=>{armedChapter=-1;renderChapterArm()},3000);return}
- clearTimeout(armedTimer);armedChapter=-1;undoIdx=idx;pause();$('chapterList').hidden=true;idx=c.index;renderWord();savePos();renderChapterArm();
+ clearTimeout(armedTimer);armedChapter=-1;undoIdx=idx;cancelChapterCard();pause();$('chapterList').hidden=true;idx=c.index;renderWord();savePos();renderChapterArm();
  $('clipStatus').innerHTML='Chapter opened. <button id="undoChapter">Undo — back to previous place</button>';
- $('undoChapter').onclick=()=>{if(undoIdx!=null){idx=undoIdx;undoIdx=null;renderWord();savePos();$('clipStatus').textContent=''}};
+ $('undoChapter').onclick=()=>{if(undoIdx!=null){cancelChapterCard();idx=undoIdx;undoIdx=null;renderWord();savePos();$('clipStatus').textContent=''}};
 };$('chapterList').appendChild(b)})}
 function renderChapterArm(){[...$('chapterList').children].forEach((b,i)=>{const c=chapters[i];if(!c)return;b.textContent=(armedChapter===i?'Tap again to open: ':'')+(i+1)+'. '+c.title;b.classList.toggle('armed',armedChapter===i)})}
 $('chaptersBtn').onclick=()=>{const l=$('chapterList');l.hidden=!l.hidden;if(!l.hidden)l.scrollIntoView({behavior:'smooth'})};
