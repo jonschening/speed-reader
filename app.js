@@ -1,8 +1,384 @@
 'use strict';
 const RELAY='https://script.google.com/macros/s/AKfycbzjwaRdYUA-AyQca2-jkxEzdkmKUidUJoNbYnHWe6q23kWW5pMY6pgYReX1pSqkjSKN/exec';
 const $=id=>document.getElementById(id);
-const APP_VERSION='v24 (private audio)';
+const APP_VERSION='v25 (completed + parts)';
 const store={get(k,d){try{const v=localStorage.getItem('sr.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){localStorage.setItem('sr.'+k,JSON.stringify(v))}};
+
+/* library-pure-start */
+/* Shared library logic (2026-12-20): virtual part grouping, per-book
+ * status meta, aggregate progress, sorts/filters. This exact block is
+ * embedded verbatim in BOTH the relay Code.gs and the phone PWA app.js
+ * (between the library-pure markers) so grouping/status rules can never
+ * drift between them. ES5 only: Apps Script has no arrow functions in
+ * some runtimes and this must parse everywhere. Pure: no I/O, no Date.now
+ * except where a caller passes timestamps in.
+ *
+ * Book convention for grouping/aggregation (callers enrich raw records):
+ *   {id,title,author,tags,words,pct,status,addedAt,lastReadAt}
+ *   pct 0..100, status 'unread'|'reading'|'completed',
+ *   addedAt/lastReadAt ISO strings or null.
+ *
+ * Virtual grouping algorithm (deterministic, title-only):
+ *  1. Strip a trailing duplicate-copy suffix " (2)"/" (3)" (the reader's
+ *     de-dup naming for a second copy of the same file). It is kept as
+ *     `copy` so copies stay individually listed/openable.
+ *  2. A title is a part iff it ends with one of:
+ *     a. "(Part N of M)", "Part N", "Pt. N", "Segment N" (also without
+ *        parentheses, after -, :, or whitespace; N may be roman I..XII).
+ *        "Book N"/"Vol N" deliberately do NOT count: series volumes are
+ *        separate works, not split files.
+ *     b. A range suffix naming the covered span, e.g. the 48 Laws split
+ *        "(Preface-Law 24)" / "(PrefaceLaw 24)" (first chunk, ends at 24)
+ *        and "(Law 25-48)" (second chunk). Keyword must be law/chapter/
+ *        section. The hyphen-stripped form "(Law 2548)" counts as 25-48
+ *        ONLY when the end number also appears in the base title
+ *        ("The 48 Laws..."), so "(Law 2026)" can never parse as a range.
+ *  3. Parts group by normalized base title (lowercase alphanumerics).
+ *     A group forms only with >=2 DISTINCT part numbers (or distinct
+ *     ranges); a lone "Part 1 of 3" stays a single entry. Duplicate
+ *     copies of the same part stay in the group as extra rows; the
+ *     representative copy (highest pct, then earliest addedAt) drives
+ *     progress/continue. Range parts are ordered by range start and
+ *     numbered 1..K in that order.
+ *  4. Aggregate status: completed iff a FINAL part copy is completed
+ *     (completion belongs to the final part only); else reading iff any
+ *     part is reading or pct>0; else unread. Aggregate pct is the
+ *     word-weighted mean of representative parts (equal weights when any
+ *     part lacks a word count). Continue = earliest representative part
+ *     neither completed nor at 100%; if all are done, the final part.
+ *  5. Dates never parse as parts: "Daily Paper 2026-12-20" has no part
+ *     keyword/parenthesized range, so each day stays its own entry.
+ */
+function libNormKey(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+function libIsoMs(v) {
+  if (v == null || v === '') return 0;
+  if (typeof v === 'number') return v;
+  var t = Date.parse(String(v));
+  return isNaN(t) ? 0 : t;
+}
+function libEarliestIso(list) {
+  var best = null, bestMs = 0;
+  (list || []).forEach(function (v) {
+    var ms = libIsoMs(v);
+    if (ms > 0 && (!best || ms < bestMs)) { best = new Date(ms).toISOString(); bestMs = ms; }
+  });
+  return best;
+}
+function libLatestIso(list) {
+  var best = null, bestMs = 0;
+  (list || []).forEach(function (v) {
+    var ms = libIsoMs(v);
+    if (ms > bestMs) { best = new Date(ms).toISOString(); bestMs = ms; }
+  });
+  return best;
+}
+/* "Daily Paper 2026-12-20" -> that date at noon UTC (credible addedAt
+ * candidate; noon avoids timezone day-shift). */
+function libDailyDateIso(title) {
+  var m = String(title || '').match(/daily paper\D*(\d{4})-(\d{2})-(\d{2})/i);
+  if (!m) return null;
+  var ms = Date.parse(m[1] + '-' + m[2] + '-' + m[3] + 'T12:00:00Z');
+  return isNaN(ms) ? null : new Date(ms).toISOString();
+}
+var LIB_ROMAN = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8,
+  ix: 9, x: 10, xi: 11, xii: 12 };
+function libPartNumber(s) {
+  s = String(s || '').toLowerCase();
+  if (/^\d+$/.test(s)) return parseInt(s, 10);
+  return LIB_ROMAN[s] || 0;
+}
+/* Parse a part suffix. Returns {base,baseKey,part,total,rangeStart,
+ * rangeEnd,copy} or null. `part` is null for range splits (numbered
+ * during grouping once siblings are known). */
+function libParsePart(title) {
+  var t = String(title || '').trim();
+  var copy = 1, m = t.match(/^(.*?)\s*\((\d{1,2})\)\s*$/);
+  if (m && m[1].trim()) { copy = parseInt(m[2], 10); t = m[1].trim(); }
+  var base = null, part = null, total = null, rStart = null, rEnd = null;
+  m = t.match(/^(.*?)[\s\-–—:(]*\b(?:part|pt\.?|segment)\s*(\d{1,2}|xii|xi|ix|iv|viii|vii|vi|iii|ii|i|v|x)(?:\s*(?:of|\/)\s*(\d{1,2}))?\s*\)?\s*$/i);
+  if (m && m[1].trim().length >= 3) {
+    base = m[1].replace(/[\s\-–—:(]+$/, '').trim();
+    part = libPartNumber(m[2]);
+    total = m[3] ? parseInt(m[3], 10) : null;
+    if (!part || (total && (part > total || total < 2))) return null;
+  } else {
+    /* Range suffix: "(Preface-Law 24)", "(Law 25-48)", "(Law 2548)". */
+    m = t.match(/^(.*?)\s*\(\s*(preface)?[\s\-–—]*(law|chapter|section)s?\s*(\d{1,6})(?:\s*[-–—]\s*(\d{1,3}))?\s*\)\s*$/i);
+    if (!m || m[1].trim().length < 3) return null;
+    base = m[1].trim();
+    var a = parseInt(m[4], 10), b = m[5] ? parseInt(m[5], 10) : null;
+    if (b != null) {
+      if (b <= a) return null;
+      rStart = a; rEnd = b;
+    } else if (m[2]) {           /* preface chunk: starts at 0, ends at a */
+      rStart = 0; rEnd = a;
+    } else if (String(m[4]).length >= 4) {
+      /* Hyphen-stripped range, e.g. 2548 -> 25-48. Only when the end
+       * number appears in the base title ("48 Laws"), never a year. */
+      var digits = String(m[4]), half = Math.floor(digits.length / 2);
+      var lo = parseInt(digits.slice(0, half), 10);
+      var hi = parseInt(digits.slice(half), 10);
+      if (!(lo > 0 && hi > lo)) return null;
+      if (!new RegExp('\\b' + hi + '\\b').test(base)) return null;
+      rStart = lo; rEnd = hi;
+    } else return null;
+  }
+  if (!base || libNormKey(base).length < 3) return null;
+  return { base: base, baseKey: libNormKey(base), part: part, total: total,
+    rangeStart: rStart, rangeEnd: rEnd, copy: copy };
+}
+/* Group enriched books into library entries (singles + virtual groups).
+ * Entry: {key,title,isGroup,totalParts,parts:[{book,part,total,copy,
+ * isFinal,representative}],status,pct,addedAt,lastReadAt,tags,author,
+ * continueBook,finalBooks}. */
+function libGroupBooks(books) {
+  var byKey = {}, order = [];
+  (books || []).forEach(function (b) {
+    var p = libParsePart(b.title);
+    var key = p ? 'grp:' + p.baseKey : 'one:' + b.id;
+    if (!byKey[key]) { byKey[key] = { key: key, parsed: [], singles: [] }; order.push(key); }
+    if (p) byKey[key].parsed.push({ book: b, parse: p });
+    else byKey[key].singles.push(b);
+  });
+  var entries = [];
+  order.forEach(function (key) {
+    var g = byKey[key];
+    if (g.singles.length) { entries.push(libEntry_(key, g.singles[0], null)); return; }
+    /* Distinct part identities: part number, or range start-end. */
+    var distinct = {};
+    g.parsed.forEach(function (x) {
+      distinct[x.parse.part != null ? 'p' + x.parse.part
+        : 'r' + x.parse.rangeStart + '-' + x.parse.rangeEnd] = 1;
+    });
+    if (Object.keys(distinct).length < 2) {
+      g.parsed.forEach(function (x) {
+        entries.push(libEntry_('one:' + x.book.id, x.book, x.parse));
+      });
+      return;
+    }
+    /* Number range parts by range order; keep stated totals. */
+    var ranges = [];
+    g.parsed.forEach(function (x) {
+      if (x.parse.part == null) {
+        var rk = x.parse.rangeStart + '-' + x.parse.rangeEnd;
+        if (ranges.indexOf(rk) < 0) ranges.push(rk);
+      }
+    });
+    ranges.sort(function (a, b) {
+      return parseInt(a, 10) - parseInt(b, 10) ||
+        parseInt(a.split('-')[1], 10) - parseInt(b.split('-')[1], 10);
+    });
+    var statedTotal = null;
+    g.parsed.forEach(function (x) {
+      if (x.parse.total) statedTotal = Math.max(statedTotal || 0, x.parse.total);
+      if (x.parse.part == null) {
+        x.parse.part = ranges.indexOf(x.parse.rangeStart + '-' + x.parse.rangeEnd) + 1;
+      }
+    });
+    var maxPart = 0;
+    g.parsed.forEach(function (x) { maxPart = Math.max(maxPart, x.parse.part); });
+    var totalParts = statedTotal || maxPart;
+    var parts = g.parsed.map(function (x) {
+      return { book: x.book, part: x.parse.part, total: totalParts,
+        copy: x.parse.copy, isFinal: x.parse.part === maxPart,
+        representative: false };
+    }).sort(function (a, b) {
+      if (a.part !== b.part) return a.part - b.part;
+      if (a.copy !== b.copy) return a.copy - b.copy;
+      return String(a.book.id) < String(b.book.id) ? -1 : 1;
+    });
+    /* Representative per part: highest pct, then earliest addedAt. */
+    var reps = {};
+    parts.forEach(function (pt) {
+      var cur = reps[pt.part];
+      if (!cur || (pt.book.pct || 0) > (cur.book.pct || 0) ||
+          ((pt.book.pct || 0) === (cur.book.pct || 0) &&
+           libIsoMs(pt.book.addedAt) < libIsoMs(cur.book.addedAt))) {
+        reps[pt.part] = pt;
+      }
+    });
+    Object.keys(reps).forEach(function (k) { reps[k].representative = true; });
+    var repList = Object.keys(reps).map(function (k) { return reps[k]; })
+      .sort(function (a, b) { return a.part - b.part; });
+    var title = g.parsed[0].parse.base;
+    entries.push(libAggregate_({ key: key, title: title, isGroup: true,
+      totalParts: totalParts, parts: parts, reps: repList }));
+  });
+  return entries;
+}
+function libEntry_(key, book, parse) {
+  var pt = { book: book, part: parse ? parse.part : 1,
+    total: parse ? parse.total : null, copy: parse ? parse.copy : 1,
+    isFinal: true, representative: true };
+  return libAggregate_({ key: key, title: book.title, isGroup: false,
+    totalParts: 1, parts: [pt], reps: [pt] });
+}
+function libAggregate_(e) {
+  var finalBooks = e.parts.filter(function (p) { return p.isFinal; })
+    .map(function (p) { return p.book; });
+  var anyReading = e.parts.some(function (p) {
+    return p.book.status === 'reading' || (p.book.pct || 0) > 0;
+  });
+  e.status = finalBooks.some(function (b) { return b.status === 'completed'; })
+    ? 'completed' : (anyReading ? 'reading' : 'unread');
+  var equal = e.reps.some(function (p) { return !(p.book.words > 0); });
+  var wSum = 0, pSum = 0;
+  e.reps.forEach(function (p) {
+    var w = equal ? 1 : p.book.words;
+    wSum += w; pSum += w * Math.max(0, Math.min(100, p.book.pct || 0));
+  });
+  e.pct = e.status === 'completed' ? 100
+    : (wSum ? Math.round(pSum / wSum) : 0);
+  e.addedAt = libEarliestIso(e.parts.map(function (p) { return p.book.addedAt; }));
+  e.lastReadAt = libLatestIso(e.parts.map(function (p) { return p.book.lastReadAt; }));
+  var tags = {};
+  e.parts.forEach(function (p) {
+    (p.book.tags || []).forEach(function (t) { tags[t] = 1; });
+  });
+  e.tags = Object.keys(tags).sort();
+  e.author = '';
+  e.parts.forEach(function (p) { if (!e.author && p.book.author) e.author = p.book.author; });
+  var cont = null;
+  e.reps.forEach(function (p) {
+    if (!cont && p.book.status !== 'completed' && (p.book.pct || 0) < 100) cont = p;
+  });
+  if (!cont) cont = e.reps[e.reps.length - 1];
+  e.continueBook = cont ? cont.book : null;
+  e.continuePart = cont ? cont.part : 1;
+  e.finalBooks = finalBooks;
+  return e;
+}
+/* Is this book the final part of its work (or a standalone)? Used for
+ * auto-complete at end of text: finishing Part 1 of 3 must NOT complete
+ * the work. If siblings are missing from the list, a stated total still
+ * decides ("Part 1 of 3" alone is not final). */
+function libIsFinalPart(book, allBooks) {
+  var p = libParsePart(book.title);
+  if (!p) return true;
+  if (p.total) return p.part === p.total;
+  var entries = libGroupBooks(allBooks || [book]);
+  for (var i = 0; i < entries.length; i++) {
+    var hit = entries[i].parts.filter(function (x) { return x.book.id === book.id; });
+    if (hit.length) return hit[0].isFinal;
+  }
+  return true;
+}
+/* ---- Per-book meta: {title,addedAt,status,completedAt,
+ * statusUpdatedAt,statusSource,lastReadAt,hash} ----
+ * Merge is last-writer-wins on statusUpdatedAt for the status fields,
+ * earliest-wins for addedAt (never reset), latest for lastReadAt.
+ * Ties: completed > reading > unread, then manual > reached-end. */
+var LIB_STATUS_RANK = { unread: 1, reading: 2, completed: 3 };
+function libCleanMeta(m) {
+  if (!m || typeof m !== 'object') return null;
+  var status = LIB_STATUS_RANK[m.status] ? m.status : null;
+  var out = {
+    title: String(m.title || '').slice(0, 200),
+    addedAt: libEarliestIso([m.addedAt]),
+    status: status,
+    completedAt: status === 'completed'
+      ? (libEarliestIso([m.completedAt]) || libEarliestIso([m.statusUpdatedAt])) : null,
+    statusUpdatedAt: status ? libEarliestIso([m.statusUpdatedAt]) : null,
+    statusSource: status
+      ? (m.statusSource === 'reached-end' ? 'reached-end' : 'manual') : null,
+    lastReadAt: libLatestIso([m.lastReadAt]),
+    hash: String(m.hash || '').slice(0, 128)
+  };
+  return out;
+}
+function libMergeMeta(curRaw, incRaw) {
+  var cur = libCleanMeta(curRaw), inc = libCleanMeta(incRaw);
+  if (!cur) return inc;
+  if (!inc) return cur;
+  var curMs = libIsoMs(cur.statusUpdatedAt), incMs = libIsoMs(inc.statusUpdatedAt);
+  var winner = cur;
+  if (inc.status && (!cur.status || incMs > curMs ||
+      (incMs === curMs && (LIB_STATUS_RANK[inc.status] > LIB_STATUS_RANK[cur.status] ||
+        (LIB_STATUS_RANK[inc.status] === LIB_STATUS_RANK[cur.status] &&
+         inc.statusSource === 'manual' && cur.statusSource !== 'manual'))))) {
+    winner = inc;
+  }
+  return {
+    title: winner.title || cur.title || inc.title,
+    addedAt: libEarliestIso([cur.addedAt, inc.addedAt]),
+    status: winner.status,
+    completedAt: winner.status === 'completed' ? winner.completedAt : null,
+    statusUpdatedAt: winner.statusUpdatedAt,
+    statusSource: winner.statusSource,
+    lastReadAt: libLatestIso([cur.lastReadAt, inc.lastReadAt]),
+    hash: inc.hash || cur.hash
+  };
+}
+/* Effective status for display. Explicit meta wins, except real reading
+ * activity (a position newer than the status write, mid-book) flips a
+ * manual completed/unread back to reading. With no meta, pct>0 reads as
+ * reading. pct alone never auto-completes (100 can be rounding); only an
+ * explicit reached-end/manual write completes a book. */
+function libDeriveStatus(meta, pct, positionUpdatedMs) {
+  var m = libCleanMeta(meta);
+  pct = Number(pct) || 0;
+  if (m && m.status) {
+    if (pct > 0 && pct < 100 && positionUpdatedMs &&
+        positionUpdatedMs > libIsoMs(m.statusUpdatedAt)) return 'reading';
+    return m.status;
+  }
+  return pct > 0 ? 'reading' : 'unread';
+}
+function libAuthorTitle(title, author) {
+  var t = String(title || ''), a = String(author || '');
+  var m = t.match(/^(.{2,40}?)\s+-\s+(.+)$/);
+  if (m && !/^(daily paper|discussion companion|welcome|mast-cell)/i.test(m[1]) &&
+      m[1].split(/\s+/).length <= 3 && /^[A-Z]/.test(m[1]) && !/\d/.test(m[1])) {
+    if (!a) a = m[1].trim();
+    t = m[2].trim();
+  }
+  return { author: a, title: t };
+}
+function libTitleKey(e) {
+  return libAuthorTitle(e.title, e.author).title
+    .replace(/^(the|a|an)\s+/i, '').toLowerCase();
+}
+function libAuthorKey(e) {
+  var a = libAuthorTitle(e.title, e.author).author;
+  return a ? a.toLowerCase() : '\uffff'; /* unknown author last */
+}
+/* Sort modes: 'newest' (newest added), 'recent' (recently read, never
+ * read last), 'author', 'title'. Ties fall back to title A-Z. */
+function libSortEntries(entries, mode) {
+  var out = (entries || []).slice();
+  out.sort(function (a, b) {
+    var d = 0;
+    if (mode === 'author') {
+      d = libAuthorKey(a) < libAuthorKey(b) ? -1
+        : libAuthorKey(a) > libAuthorKey(b) ? 1 : 0;
+    } else if (mode === 'title') {
+      d = 0;
+    } else if (mode === 'recent') {
+      d = libIsoMs(b.lastReadAt) - libIsoMs(a.lastReadAt);
+      if (!d) d = libIsoMs(b.addedAt) - libIsoMs(a.addedAt);
+    } else { /* newest */
+      d = libIsoMs(b.addedAt) - libIsoMs(a.addedAt);
+    }
+    if (d) return d;
+    return libTitleKey(a) < libTitleKey(b) ? -1
+      : libTitleKey(a) > libTitleKey(b) ? 1 : 0;
+  });
+  return out;
+}
+function libFilterEntries(entries, statusFilter) {
+  if (!statusFilter || statusFilter === 'all') return (entries || []).slice();
+  return (entries || []).filter(function (e) { return e.status === statusFilter; });
+}
+/* Ingestion dedupe identity: exact normalized title + content hash.
+ * Same title with different text is NOT a duplicate. */
+function libDedupeKey(title, hash) {
+  if (!hash) return '';
+  return libNormKey(title) + '|' + String(hash);
+}
+/* library-pure-end */
+
 // IndexedDB texts
 function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('speedreader',2);r.onupgradeneeded=()=>{const db=r.result;if(!db.objectStoreNames.contains('texts'))db.createObjectStore('texts',{keyPath:'id'});if(!db.objectStoreNames.contains('audio'))db.createObjectStore('audio',{keyPath:'name'})};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
 async function dbPut(v){const db=await idb();return new Promise((res,rej)=>{const t=db.transaction('texts','readwrite');t.objectStore('texts').put(v);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
@@ -159,7 +535,7 @@ function speechAdvanceTo(target){
 }
 function speakChunk(start,session){
  if(session!==speechSession||!playing||!voiceOn)return;
- if(start>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();return}
+ if(start>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();reachedEnd();return}
  idx=start;renderWord();
  const chunk=speechChunkFrom(tokens,start);
  if(!chunk.text){speakChunk(start+1,session);return}
@@ -188,7 +564,7 @@ function speakChunk(start,session){
  u.onend=()=>{
   if(session!==speechSession||!playing)return;
   clearInterval(speechTimer);
-  if(chunk.end>=tokens.length-1){idx=tokens.length-1;pause();renderWord();savePos();return}
+  if(chunk.end>=tokens.length-1){idx=tokens.length-1;pause();renderWord();savePos();reachedEnd();return}
   idx=chunk.end+1;renderWord();savePos();
   speakChunk(idx,session);
  };
@@ -345,7 +721,13 @@ function quoteToMarkdown(raw){
 function quotesToMarkdown(list){return '# Speed Reader Quotes\n\n'+normalizeQuoteList(list).map(quoteToMarkdown).join('\n\n---\n\n')+'\n'}
 function quotesToText(list){return normalizeQuoteList(list).map(q=>'"'+q.text+'"'+q.comments.map(c=>'\n\nComment · '+commentTimeLabel(c)+':\n'+c.text).join('')+'\n— '+[q.title,q.author&&q.author!=='Unknown'?q.author:'',q.chapter||'',new Date(q.at).toLocaleString(),(q.tags&&q.tags.length)?q.tags.map(t=>'#'+t).join(' '):''].filter(Boolean).join(', ')).join('\n\n')+'\n'}
 // State
-let localBooks=[],remoteBooks=[],queued=[],storedTexts=[],remotePositions={},indexUpdated=null,sort=store.get('sort','newest'),tagFilter=null;
+let localBooks=[],remoteBooks=[],queued=[],storedTexts=[],remotePositions={},remoteMeta={},indexUpdated=null,sort=store.get('sort','newest'),tagFilter=null,statusFilter=store.get('statusFilter','all');
+if(!['newest','recent','author','title'].includes(sort))sort='newest';
+if(!['all','unread','reading','completed'].includes(statusFilter))statusFilter='all';
+// v25: per-book meta cache (status/addedAt), merged LWW with the relay
+// registry on every sync; writes apply locally first, then POST, and
+// queue in pendingStatusWrites when offline/no token.
+let localMeta=store.get('bookMeta',{});
 const deviceSendStatus={}; // bookId -> {state:'sending'|'sent'|'error',text}; kept across library re-renders
 let cur=null,tokens=[],chapters=[],idx=0,playing=false,timer=null,nextAt=0,resumeBeat=false,backSeq=0,lastBack=0;
 let wpm=store.get('wpm',350),readTimes=[],readStart=null,readAccum=0;
@@ -457,7 +839,9 @@ async function syncLibrary(){
  if(!store.get('token','')){$('status').textContent='Local books only. Add relay token in Settings to sync library.';return}
  $('status').textContent='Syncing…';
  try{const lib=await relay({action:'library'});remoteBooks=(lib.index&&lib.index.items)||[];
-  storedTexts=lib.texts||[];remotePositions=lib.positions||{};indexUpdated=lib.index&&lib.index.updated;
+  storedTexts=lib.texts||[];remotePositions=lib.positions||{};remoteMeta=lib.bookMeta||{};indexUpdated=lib.index&&lib.index.updated;
+  for(const[id,m]of Object.entries(remoteMeta))localMeta[id]=libMergeMeta(localMeta[id],m);
+  store.set('bookMeta',localMeta);flushStatusWrites();
   const q=await relay({action:'list'});queued=(q.items||[]).filter(i=>i.type!=='command');
   const dl=remoteBooks.filter(hasStoredText).length;
   $('status').textContent=`Synced ${remoteBooks.length} library books (${dl} downloadable) · ${queued.length} queued texts.`;
@@ -469,7 +853,13 @@ function allBooks(){
  const local=localBooks.map(b=>{const rb=remoteBooks.find(x=>x.id===b.id||normTitle(x.title)===normTitle(b.title));return{...b,onDevice:!!rb,deviceBookId:rb?rb.id:null}});
  const remote=remoteBooks.filter(b=>!localIds.has(b.id)&&!local.some(x=>x.deviceBookId===b.id)).map(b=>({...b,remote:true,onDevice:true,deviceBookId:b.id}));
  const q=queued.filter(i=>!localIds.has('queue:'+i.id)).map(i=>({id:'queue:'+i.id,queueId:i.id,title:i.title,tags:i.tags||[],added:i.created,queued:true}));
- return[...local,...q,...remote];
+ // Completed books the reader index currently omits stay visible (the
+ // relay registry is durable; omission must not erase a finished book).
+ const known=new Set([...local,...q,...remote].flatMap(b=>[b.id,b.deviceBookId].filter(Boolean)));
+ const ghosts=Object.entries(remoteMeta)
+  .filter(([id,m])=>m&&m.status==='completed'&&m.title&&!known.has(id))
+  .map(([id,m])=>({id,title:m.title,tags:[],added:m.addedAt,remote:true,onDevice:false,deviceBookId:id,registryOnly:true}));
+ return[...local,...q,...remote,...ghosts];
 }
 async function sendToReader(b,btn,status){
  const deviceId=b.deviceBookId||b.id;const prior=deviceSendStatus[deviceId];
@@ -488,36 +878,123 @@ async function sendToReader(b,btn,status){
  btn.disabled=false;btn.textContent=done.state==='sent'?'Sent ✓ — send again':'Open on reader';
  status.className='deviceStatus '+done.state;status.textContent=done.text;
 }
+// v25 enrichment: attach meta/status/dates/progress to a raw book record
+// in the shared-core convention, without mutating the source record.
+function enrichBook(b){
+ const canon=b.deviceBookId||b.id;
+ const meta=libMergeMeta(libMergeMeta(localMeta[b.id],localMeta[canon]),
+   libMergeMeta(remoteMeta[canon],b.meta));
+ const pos=store.get('pos.'+b.id,null),posC=canon!==b.id?store.get('pos.'+canon,null):null;
+ const rp=remotePositions[canon]||remotePositions[b.id];
+ let pct=b.percent||0,posMs=0;
+ const localBest=[pos,posC].filter(x=>x&&x.total).sort((x,y)=>(y.at||0)-(x.at||0))[0];
+ if(localBest){pct=Math.round(100*localBest.idx/localBest.total);posMs=localBest.at||0}
+ if(rp&&Date.parse(rp.updated)>posMs){pct=Math.round(rp.pct);posMs=Date.parse(rp.updated)||0}
+ else if(rp&&!localBest&&!(b.percent>0)){pct=Math.round(rp.pct);posMs=Date.parse(rp.updated)||0}
+ const status=libDeriveStatus(meta,pct,posMs);
+ const addedAt=libEarliestIso([meta&&meta.addedAt,b.addedAt,b.added,libDailyDateIso(b.title)]);
+ const lastReadAt=libLatestIso([meta&&meta.lastReadAt,pct>0?posMs:null]);
+ return{...b,canonId:canon,meta,pct,status,addedAt,lastReadAt,words:b.words||0,
+  author:authorOf(b)!=='Unknown'?authorOf(b):(b.author||'')};
+}
+function libraryEntries(){return libGroupBooks(allBooks().map(enrichBook))}
+// Manual mark / reached-end auto-complete. Optimistic local merge first
+// (works offline), then relay POST; failures queue for the next sync.
+// Group completion writes only the final-part copies (callers pass them).
+async function setBookStatus(books,status,source){
+ const now=new Date().toISOString(),ids=[];
+ for(const b of books){const id=b.canonId||b.deviceBookId||b.id;ids.push(id);
+  if(b.id!==id)ids.push(b.id);
+  for(const k of new Set([id,b.id]))
+   localMeta[k]=libMergeMeta(localMeta[k],{title:b.title,status,
+    completedAt:status==='completed'?now:null,statusUpdatedAt:now,
+    statusSource:source,addedAt:b.addedAt||b.added||null});}
+ store.set('bookMeta',localMeta);renderLibrary();
+ if(!store.get('token',''))return;
+ try{const j=await relayPost({action:'setStatus',bookIds:[...new Set(ids)],
+   status,source,updatedAt:now,title:books[0]&&books[0].title});
+  if(j.bookMeta)for(const[id,m]of Object.entries(j.bookMeta))localMeta[id]=libMergeMeta(localMeta[id],m);
+  store.set('bookMeta',localMeta);
+ }catch(e){const pend=store.get('pendingStatusWrites',[]);
+  pend.push({bookIds:[...new Set(ids)],status,source,updatedAt:now,
+   title:books[0]&&books[0].title});store.set('pendingStatusWrites',pend)}
+}
+async function flushStatusWrites(){
+ const pend=store.get('pendingStatusWrites',[]);
+ if(!pend.length||!store.get('token',''))return;
+ const keep=[];
+ for(const w of pend){try{await relayPost({action:'setStatus',...w})}catch(e){keep.push(w)}}
+ store.set('pendingStatusWrites',keep);
+}
+// Reached the end of the open text (RSVP or Listen). Auto-complete only
+// a standalone or the FINAL part; finishing Part 1 of 3 just notes it.
+function reachedEnd(){
+ if(!cur)return;
+ const curEnriched=enrichBook({...cur,deviceBookId:(allBooks().find(b=>b.id===cur.id)||{}).deviceBookId});
+ if(curEnriched.status==='completed')return;
+ if(libIsFinalPart(cur,allBooks())){setBookStatus([curEnriched],'completed','reached-end');
+  $('clipStatus').textContent='✓ Finished — marked completed.'}
+ else{const p=libParsePart(cur.title);
+  $('clipStatus').textContent='Part '+(p?p.part:'')+' finished — continue with the next part from the Library.'}
+}
 function renderLibrary(){
  document.querySelectorAll('#sortSeg button').forEach(b=>b.classList.toggle('on',b.dataset.sort===sort));
- const books=allBooks();const tags=[...new Set(books.flatMap(b=>b.tags||[]))].sort();
+ document.querySelectorAll('#statusSeg button').forEach(b=>b.classList.toggle('on',b.dataset.status===statusFilter));
+ const entries=libraryEntries();
+ const tags=[...new Set(entries.flatMap(e=>e.tags||[]))].sort();
  $('chips').innerHTML='';const mk=(label,val)=>{const c=document.createElement('button');c.className='chip'+(tagFilter===val?' on':'');c.textContent=label;c.onclick=()=>{tagFilter=val;renderLibrary()};$('chips').appendChild(c)};
- mk('All',null);tags.forEach(t=>mk(t,t));
+ mk('All tags',null);tags.forEach(t=>mk(t,t));
  const q=$('search').value.toLowerCase();
- let list=books.filter(b=>(!tagFilter||(b.tags||[]).includes(tagFilter))&&(!q||(b.title+' '+authorOf(b)+' '+(b.tags||[]).join(' ')).toLowerCase().includes(q)));
- list.sort((a,b)=>sort==='title'?a.title.localeCompare(b.title):sort==='author'?authorOf(a).localeCompare(authorOf(b))||a.title.localeCompare(b.title):String(b.added||'').localeCompare(String(a.added||'')));
- $('books').innerHTML=list.length?'':'<p class="muted">No books yet — paste or upload a text below.</p>';
- for(const b of list){const d=document.createElement('div');d.className='book';
-  const pos=store.get('pos.'+b.id,null);const rp=remotePositions[b.id];
-  const pct=(rp&&(!pos||Date.parse(rp.updated)>(pos.at||0)))?Math.round(rp.pct):pos&&pos.total?Math.round(100*pos.idx/pos.total):(b.percent||0);
+ let list=libFilterEntries(entries,statusFilter).filter(e=>
+  (!tagFilter||(e.tags||[]).includes(tagFilter))&&
+  (!q||(e.title+' '+e.author+' '+(e.tags||[]).join(' ')+' '+
+   e.parts.map(p=>p.book.title).join(' ')).toLowerCase().includes(q)));
+ list=libSortEntries(list,sort);
+ $('books').innerHTML=list.length?'':'<p class="muted">No books match. Clear the search/filter, or paste/upload a text below.</p>';
+ for(const e of list){const d=document.createElement('div');d.className='book';
+  const cont=e.continueBook;
   d.innerHTML=`<h3></h3><div class="muted"></div>`;
-  d.querySelector('h3').textContent=b.title;
-  d.querySelector('.muted').textContent=[authorOf(b)!=='Unknown'?authorOf(b):'',(b.tags||[]).join(', '),pct? pct+'% read':'',b.queued?'queued — tap to download':b.remote?(hasStoredText(b)?'tap card to read on phone':'on hardware reader (phone text not in relay yet)'):'downloaded'].filter(Boolean).join(' · ');
-  if(b.onDevice){
-   const actions=document.createElement('div');actions.className='bookActions';
+  const h=d.querySelector('h3');
+  if(e.status==='completed'){const ck=document.createElement('span');ck.className='doneCheck';ck.textContent='✓ ';h.appendChild(ck)}
+  h.appendChild(document.createTextNode(e.title));
+  d.querySelector('.muted').textContent=[
+   e.author&&e.title.indexOf(e.author)!==0?e.author:'',
+   (e.tags||[]).join(', '),
+   e.isGroup?e.totalParts+' parts':'',
+   e.status==='completed'?'completed':e.pct?e.pct+'% read':e.status,
+   sort==='newest'&&e.addedAt?'added '+e.addedAt.slice(0,10):'',
+   sort==='recent'&&e.lastReadAt?'read '+e.lastReadAt.slice(0,10):'',
+   cont.queued?'queued — tap to download':cont.registryOnly?'completed (not in reader index now)':cont.remote?(hasStoredText(cont)?'tap card to read on phone':'on hardware reader (phone text not in relay yet)'):'downloaded'
+  ].filter(Boolean).join(' · ');
+  if(e.isGroup){const parts=document.createElement('div');parts.className='parts';
+   for(const p of e.parts){const b=document.createElement('button');b.type='button';b.className='partRow';
+    b.textContent=(p.book.status==='completed'?'✓ ':'')+'Part '+p.part+
+     (p.copy>1?' (copy '+p.copy+')':'')+
+     (p.book.pct&&p.book.status!=='completed'?' · '+p.book.pct+'%':'');
+    b.onclick=ev=>{ev.stopPropagation();openBook(p.book)};parts.appendChild(b)}
+   d.appendChild(parts)}
+  const actions=document.createElement('div');actions.className='bookActions';
+  if(cont.onDevice){
    const btn=document.createElement('button');btn.type='button';btn.className='deviceBtn';
    const status=document.createElement('span');status.setAttribute('aria-live','polite');
-   const saved=deviceSendStatus[b.deviceBookId||b.id];
+   const saved=deviceSendStatus[cont.deviceBookId||cont.id];
    btn.disabled=!!saved&&saved.state==='sending';
-   btn.textContent=saved&&saved.state==='sending'?'Sending…':saved&&saved.state==='sent'?'Sent ✓ — send again':'Open on reader';
+   btn.textContent=saved&&saved.state==='sending'?'Sending…':saved&&saved.state==='sent'?'Sent ✓ — send again':
+    e.isGroup&&e.status!=='completed'?'Continue Part '+e.continuePart+' on reader':'Open on reader';
    status.className='deviceStatus'+(saved?' '+saved.state:'');
    status.textContent=saved?saved.text:'';
-   btn.onclick=e=>{e.stopPropagation();sendToReader(b,btn,status)};
-   actions.append(btn,status);d.appendChild(actions);
+   btn.onclick=ev=>{ev.stopPropagation();sendToReader(cont,btn,status)};
+   actions.append(btn,status);
   }
-  d.onclick=()=>openBook(b);$('books').appendChild(d)}
+  const mark=document.createElement('button');mark.type='button';mark.className='markBtn';
+  mark.textContent=e.status==='completed'?'Mark unread':'Mark completed';
+  mark.onclick=ev=>{ev.stopPropagation();
+   setBookStatus(e.finalBooks,e.status==='completed'?'unread':'completed','manual')};
+  actions.appendChild(mark);d.appendChild(actions);
+  d.onclick=()=>openBook(cont);$('books').appendChild(d)}
 }
 document.querySelectorAll('#sortSeg button').forEach(b=>b.onclick=()=>{sort=b.dataset.sort;store.set('sort',sort);renderLibrary()});
+document.querySelectorAll('#statusSeg button').forEach(b=>b.onclick=()=>{statusFilter=b.dataset.status;store.set('statusFilter',statusFilter);renderLibrary()});
 $('search').oninput=renderLibrary;
 async function openBook(b){
  if(playing)pause();else stopSpeech();
@@ -620,7 +1097,7 @@ function schedule(){
  if(!playing)return;const now=performance.now();if(!nextAt)nextAt=now;
  const d=dwellMs(tokens[idx],wpm,resumeBeat);resumeBeat=false;nextAt+=d;
  const floor=letterCount(tokens[idx].w)>=8?.9:.6;let delay=nextAt-now;if(delay<d*floor){nextAt=now+d*floor;delay=nextAt-now} // catch-up floor: 8+ letter words keep >=90% nominal visible dwell
- timer=setTimeout(()=>{readTimes.push(readAccum+(performance.now()-readStart));idx++;if(idx>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();return}renderWord();if(idx%20===0)savePos();schedule()},Math.max(0,delay));
+ timer=setTimeout(()=>{readTimes.push(readAccum+(performance.now()-readStart));idx++;if(idx>=tokens.length){idx=tokens.length-1;pause();renderWord();savePos();reachedEnd();return}renderWord();if(idx%20===0)savePos();schedule()},Math.max(0,delay));
 }
 // Minimal reader: while playing only word+focal ticks, clip rail and
 // the play/pause icon show; pausing reveals all chrome/controls.
@@ -850,7 +1327,13 @@ function renderChapters(){$('chapterList').innerHTML='';armedChapter=-1;chapters
 };$('chapterList').appendChild(b)})}
 function renderChapterArm(){[...$('chapterList').children].forEach((b,i)=>{const c=chapters[i];if(!c)return;b.textContent=(armedChapter===i?'Tap again to open: ':'')+(i+1)+'. '+c.title;b.classList.toggle('armed',armedChapter===i)})}
 $('chaptersBtn').onclick=()=>{const l=$('chapterList');l.hidden=!l.hidden;if(!l.hidden)l.scrollIntoView({behavior:'smooth'})};
-async function addLocal(title,text){const book={id:'local:'+Date.now(),title:title||'Untitled',text,tags:['Local'],added:new Date().toISOString()};await dbPut(book);localBooks=await dbAll();
+async function addLocal(title,text){
+ title=title||'Untitled';
+ const hash=stableHash(text)+':'+text.length;
+ const dup=localBooks.find(b=>normTitle(b.title)===normTitle(title)&&
+  (b.hash||(stableHash(b.text||'')+':'+(b.text||'').length))===hash);
+ if(dup){$('status').textContent='Already in library: '+dup.title+' (exact duplicate not added).';openBook(dup);return}
+ const book={id:'local:'+Date.now(),title,text,tags:['Local'],added:new Date().toISOString(),hash};await dbPut(book);localBooks=await dbAll();
  // Push to the relay so the text is downloadable elsewhere and matches
  // the hardware book by title; best-effort, only with a token set.
  if(store.get('token',''))relayPost({action:'storeText',bookId:book.id,title:book.title,text,tags:book.tags,source:'pwa'}).then(()=>syncLibrary()).catch(()=>{});
@@ -858,7 +1341,7 @@ async function addLocal(title,text){const book={id:'local:'+Date.now(),title:tit
 $('addPaste').onclick=()=>{if($('pasteText').value.trim())addLocal($('pasteTitle').value.trim(),$('pasteText').value)};
 $('fileInput').onchange=async e=>{const f=e.target.files[0];if(f)addLocal(f.name.replace(/\.txt$/i,''),await f.text())};
 $('saveToken').onclick=async()=>{store.set('token',$('tokenInput').value.trim());show('libraryView');await syncLibrary()};
-$('clearToken').onclick=()=>{store.set('token','');$('tokenInput').value='';remoteBooks=[];queued=[];storedTexts=[];remotePositions={};renderLibrary()};
+$('clearToken').onclick=()=>{store.set('token','');$('tokenInput').value='';remoteBooks=[];queued=[];storedTexts=[];remotePositions={};remoteMeta={};renderLibrary()};
 document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();savePos()}else{syncLibrary();applyRemoteIfNewer()}});
 (async()=>{const ap=$('audioPlayer');if(ap){ap.addEventListener('timeupdate',()=>{if(ap.dataset.name&&Math.floor(ap.currentTime)%5===0)store.set('audioPos.'+ap.dataset.name,ap.currentTime)});ap.addEventListener('pause',()=>{if(ap.dataset.name)store.set('audioPos.'+ap.dataset.name,ap.currentTime)})}for(const id of['appVersion','versionLine']){const e=$(id);if(e)e.textContent='Speed Reader '+APP_VERSION}getQuotes();localBooks=await dbAll();renderLibrary();syncLibrary();
  if('serviceWorker'in navigator){

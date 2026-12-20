@@ -145,3 +145,10 @@ select{font:inherit;padding:10px;border:1px solid var(--border);border-radius:10
 .qaddcomment{margin-top:10px}
 .qaddcomment .row,.qcommentEdit .row{margin:4px 0 0}
 #quotesView select,#quotesView input[type=date]{flex:1;font:inherit;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--fg);min-width:0}
+
+/* v25 library status + virtual parts */
+.seg{flex-wrap:wrap}.seg button{flex:1 1 22%;min-height:44px}
+.doneCheck{color:#16794c;font-weight:700}body.dark .doneCheck{color:#57d99a}
+.parts{margin:8px 0 2px 12px;display:flex;flex-direction:column;gap:6px}
+.partRow{text-align:left;padding:8px 12px;font-size:14px}
+.markBtn{min-height:44px}
