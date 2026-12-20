@@ -1,5 +1,5 @@
-const C='speedreader-v23';
-const A=['.','index.html','style.css?v=21','app.js?v=21','manifest.webmanifest','icon-192.png','icon-512.png'];
+const C='speedreader-v25';
+const A=['.','index.html','style.css?v=25','app.js?v=25','manifest.webmanifest','icon-192.png','icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(A)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{

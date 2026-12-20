@@ -5,12 +5,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Speed Reader">
 <link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png"><link rel="icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=21"></head><body>
+<link rel="stylesheet" href="style.css?v=25"></head><body>
 <header><h1>Speed Reader</h1><div><button id="themeBtn" aria-label="Theme">◐</button><button id="quotesBtn">Quotes</button><button id="settingsBtn">Settings</button></div></header>
 <main>
 <section id="libraryView">
  <div class="row"><input id="search" type="search" placeholder="Search title, author, tag"></div>
- <div class="row seg" id="sortSeg"><button data-sort="newest">Newest</button><button data-sort="author">Author A–Z</button><button data-sort="title">Title A–Z</button></div>
+ <div class="row seg" id="statusSeg"><button data-status="all">All</button><button data-status="unread">Unread</button><button data-status="reading">Reading</button><button data-status="completed">Completed</button></div>
+ <div class="row seg" id="sortSeg"><button data-sort="newest">Newest added</button><button data-sort="recent">Recently read</button><button data-sort="author">Author A–Z</button><button data-sort="title">Title A–Z</button></div>
  <div id="chips" class="chips"></div><p id="status" class="muted"></p><div id="books"></div>
  <h2>🎧 Listen — private audio</h2><p class="muted">Berkeley, <i>Principles of Human Knowledge</i>. Private relay audio; tap 1× or 1.5× to download/cache on this phone and play. Cached segments play offline.</p><audio id="audioPlayer" controls hidden style="width:100%"></audio><div id="audioList"><p class="muted">Loading audio…</p></div><h2>Add text</h2><input id="pasteTitle" placeholder="Title"><textarea id="pasteText" rows="5" placeholder="Paste text… [[CHAPTER: Title]] markers supported"></textarea>
  <div class="row"><button id="addPaste" class="primary">Add &amp; read</button><label class="filebtn">Upload .txt<input id="fileInput" type="file" accept=".txt,text/plain" hidden></label></div>
@@ -48,5 +49,5 @@
  <p class="muted">System voice from this phone (Web Speech) — not your cloned voice — that is in 🎧 Listen on the library page, private via relay. Pick a voice, then use 🔊 Listen in the reader.</p>
  <select id="voiceSelect" aria-label="Listen voice"></select>
  <div class="row"><button id="testVoice">▶ Test voice</button></div>
- <p class="muted" id="versionLine">Speed Reader v23 (private audio)</p><button id="settingsBack">‹ Back</button></section>
-<footer class="muted center" id="appVersion">Speed Reader v23 (private audio)</footer></main><script src="app.js?v=23"></script></body></html>
+ <p class="muted" id="versionLine">Speed Reader v25 (completed + parts)</p><button id="settingsBack">‹ Back</button></section>
+<footer class="muted center" id="appVersion">Speed Reader v25 (completed + parts)</footer></main><script src="app.js?v=25"></script></body></html>
